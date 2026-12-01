@@ -13,6 +13,7 @@ import { TABS, APP_TABS, toRow, fromRow, checkHeaders, SchemaError, SCHEMA_VERSI
 export function parseSnapshot(raw) {
   const out = {};
   for (const tab of APP_TABS) {
+    if (TABS[tab].optional && !Array.isArray(raw[tab])) continue; // not in this sheet yet
     const rows = raw[tab] || [];
     if (!rows.length) throw new SchemaError(`The "${tab}" tab is empty or has no header row.`);
     checkHeaders(tab, rows[0]);
@@ -36,6 +37,7 @@ export function planWrites(store) {
   const plan = { updates: [], appends: new Map(), done: new Set(), superseded: 0 };
   const remote = Object.fromEntries(APP_TABS.map((t) => [t, store.remoteMap(t)]));
   for (const op of store.data.outbox) {
+    if (!store.hasTab(op.tab)) continue; // the tab isn't in the sheet yet: the edit waits on this device
     const existing = remote[op.tab].get(op.key);
     if (existing && ms(existing.updatedAt) > ms(op.rec.updatedAt)) {
       plan.done.add(op.seq);

@@ -35,9 +35,10 @@ How it is kept private:
 
 - The link and the key are stored on the device only. The repo holds no links, keys, IDs or personal data.
 - Every request must carry the key. Without it the script answers with an error and no data.
-- The script can only open this one spreadsheet (`@OnlyCurrentDoc`), and only the app's tabs.
+- The script can only open this one spreadsheet (`@OnlyCurrentDoc`), and only the app's tabs (names starting with a small letter; tabs starting with `_`, like `_schema`, are never touched). When a newer app asks for a tab the sheet doesn't have yet (like `calendar`), the script adds it with the app's column names.
 - To lock out every device (for example a lost phone), run **setup** again. It makes a new key, and the old one stops working. Then paste the new key on your own devices.
 - After changing `Code.gs`: **Deploy > Manage deployments**, edit the deployment, choose **New version**, and deploy. The link stays the same.
+- Script version 2 (2026-12) is needed for the Calendar. With an older script the app syncs everything else and keeps calendar edits on the device until the script is updated; the Calendar page shows the steps.
 
 ## Sync behaviour
 

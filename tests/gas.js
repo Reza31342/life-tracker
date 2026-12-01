@@ -18,6 +18,7 @@ export class FakeSheet {
   }
 
   getName() { return this.name; }
+  setFrozenRows(n) { this.frozen = n; }
   getMaxRows() { return this.maxRows; }
 
   // Like Sheets: the last row with any value, FALSE included.
@@ -57,6 +58,7 @@ export class FakeSheet {
         sheet.formats[y] = sheet.formats[y] || [];
         sheet.formats[y][c + j - 1] = v;
       })),
+      setFontWeight: (w) => { sheet.bold = w === 'bold' ? { r, nr } : null; },
       setValues: (vals) => {
         if (vals.length !== nr || vals.some((x) => x.length !== nc)) throw new Error('fake: size mismatch');
         vals.forEach((row, i) => row.forEach((v, j) => sheet.set(r + i, c + j, v)));
@@ -76,11 +78,19 @@ export class FakeSheet {
 
 export const TEST_KEY = 'k'.repeat(64);
 
-export function loadScript({ sheets = {}, key = TEST_KEY, title = 'Life Tracker' } = {}) {
+export function loadScript({ sheets = {}, key = TEST_KEY, title = 'Life Tracker', code = CODE } = {}) {
   const props = new Map(key ? [['APP_KEY', key]] : []);
   const logs = [];
   let locked = false;
-  const ss = { getName: () => title, getSheetByName: (n) => sheets[n] || null };
+  const ss = {
+    getName: () => title,
+    getSheetByName: (n) => sheets[n] || null,
+    insertSheet: (n) => {
+      if (sheets[n]) throw new Error(`fake: a sheet named ${n} already exists`);
+      sheets[n] = new FakeSheet(n);
+      return sheets[n];
+    },
+  };
   const ctx = {
     SpreadsheetApp: { getActiveSpreadsheet: () => ss, flush() {} },
     PropertiesService: {
@@ -108,7 +118,7 @@ export function loadScript({ sheets = {}, key = TEST_KEY, title = 'Life Tracker'
     Logger: { log: (s) => logs.push(String(s)) },
   };
   vm.createContext(ctx);
-  vm.runInContext(CODE, ctx, { filename: 'Code.gs' });
+  vm.runInContext(code, ctx, { filename: 'Code.gs' });
   const post = (body) => {
     const contents = typeof body === 'string' ? body : JSON.stringify(body);
     return JSON.parse(ctx.doPost({ postData: { contents } }).getContent());

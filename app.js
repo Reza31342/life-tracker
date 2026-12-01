@@ -12,6 +12,10 @@ import {
   BOARD_KEY, INK_KEY, BOARD_MAX, PALETTE, SIZES, DEFAULTS, PEN_WIDTHS,
   parseBoard, serializeBoard, parseInk, serializeInk, mountBoard,
 } from './board.js';
+import {
+  KINDS as CAL_KINDS, KIND_LABEL, WEEKDAYS, parseRepeat, formatRepeat, expand, monthGrid, monthTitle,
+  describeRepeat, timeRange, cleanTime, weekday as calWeekday, skipList,
+} from './calendar.js';
 
 
 const store = new Store(localStorage);
@@ -117,7 +121,7 @@ function undoLast() {
     let rec;
     if (it.before) rec = it.before;
     else if (!now) continue;
-    else if (it.tab === 'tasks' || it.tab === 'cigs') rec = { ...now, deletedAt: nowIso() };
+    else if (it.tab === 'tasks' || it.tab === 'cigs' || it.tab === 'calendar') rec = { ...now, deletedAt: nowIso() };
     else if (it.tab === 'picks') rec = { ...now, status: 'dismissed' };
     else if (it.tab === 'settings') rec = { ...now, value: '' };
     else if (it.tab === 'days') rec = { date: now.date, gymType: now.gymType || '' };
@@ -255,13 +259,13 @@ const WD_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const dateLabel = (key) => (isDateKey(key) ? `${WD_SHORT[weekdayOf(key)]} ${typed(key)}` : 'No deadline');
 
-function dateField(name = 'deadline', label = 'Deadline', value = '') {
+function dateField(name = 'deadline', label = 'Deadline', value = '', { empty = 'No deadline', required = false } = {}) {
   const v = isDateKey(value) ? value : '';
-  return `<div class="datef" data-datef>
+  return `<div class="datef" data-datef data-empty="${esc(empty)}"${required ? ' data-required' : ''}>
     <span class="lbl">${label}</span>
     <div class="date-row">
-      <button type="button" class="date-btn${v ? '' : ' empty'}" data-act="cal-toggle" aria-haspopup="dialog" aria-expanded="false">${CAL_ICON}<span class="date-val">${dateLabel(v)}</span></button>
-      <button type="button" class="date-clear" data-act="cal-clear" aria-label="Remove deadline"${v ? '' : ' hidden'}>×</button>
+      <button type="button" class="date-btn${v ? '' : ' empty'}" data-act="cal-toggle" aria-haspopup="dialog" aria-expanded="false">${CAL_ICON}<span class="date-val">${v ? dateLabel(v) : esc(empty)}</span></button>
+      <button type="button" class="date-clear" data-act="cal-clear" aria-label="Remove the date"${v && !required ? '' : ' hidden'}>×</button>
     </div>
     <input type="hidden" name="${name}" value="${v}">
     <div class="cal-pop" role="dialog" aria-label="Choose a date" hidden></div>
@@ -270,10 +274,11 @@ function dateField(name = 'deadline', label = 'Deadline', value = '') {
 
 function setDate(field, key) {
   const v = isDateKey(key) ? key : '';
+  if (!v && field.dataset.required !== undefined) return closeCal(field);
   field.querySelector('input[type=hidden]').value = v;
-  field.querySelector('.date-val').textContent = dateLabel(v);
+  field.querySelector('.date-val').textContent = v ? dateLabel(v) : (field.dataset.empty || 'No deadline');
   field.querySelector('.date-btn').classList.toggle('empty', !v);
-  field.querySelector('.date-clear').hidden = !v;
+  field.querySelector('.date-clear').hidden = !v || field.dataset.required !== undefined;
   closeCal(field);
 }
 
@@ -301,7 +306,7 @@ function calGrid(field) {
     <div class="cal-foot">
       <button type="button" data-act="cal-day" data-key="${t}">Today</button>
       <button type="button" data-act="cal-day" data-key="${shiftDay(t, 1)}">Tomorrow</button>
-      <button type="button" data-act="cal-clear">No deadline</button>
+      ${field.dataset.required !== undefined ? '' : `<button type="button" data-act="cal-clear">${esc(field.dataset.empty || 'No deadline')}</button>`}
     </div>`;
 }
 
@@ -1068,14 +1073,17 @@ const bridge = () => createBridge({ url: store.data.device.bridgeUrl, key: store
 function syncLabel() {
   const d = store.data.device;
   if (!connected()) return 'Not connected · saved on this device';
-  const waiting = store.pendingCount();
+  // Calendar edits wait (without counting as pending) until the sheet script can take them.
+  const blocked = store.data.outbox.filter((op) => !store.hasTab(op.tab)).length;
+  const waiting = store.pendingCount() - blocked;
   const tail = waiting ? ` · ${waiting} waiting` : '';
   if (syncing) return 'Syncing…';
   if (!navigator.onLine) return `Offline${tail}`;
   if (connectionLost) return `Can't reach the sheet${tail}`;
   if (d.lastError) return d.lastError;
   if (waiting) return `${waiting} waiting to sync`;
-  return d.lastSyncAt ? `Synced ${clockAt(d.lastSyncAt)}` : 'Not synced yet';
+  const base = d.lastSyncAt ? `Synced ${clockAt(d.lastSyncAt)}` : 'Not synced yet';
+  return blocked ? `${base} · calendar waits for the script update` : base;
 }
 
 function paintSync() {
@@ -1277,6 +1285,217 @@ function exportBackup() {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
+/* ---------- calendar ---------- */
+
+const calEntries = () => store.rows('calendar').filter((e) => !e.deletedAt);
+const dayNoteOf = (key) => calEntries().find((e) => e.kind === 'note' && e.date === key && !e.repeat);
+const calLongDate = (key) => `${WD_SHORT[weekdayOf(key)]} ${+key.slice(8)} ${MONTH_NAMES[+key.slice(5, 7) - 1]}`;
+const shiftMonth = (month, n) => {
+  const [y, m] = month.split('-').map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + n, 1));
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}`;
+};
+
+function calSetupCard() {
+  if (store.hasTab('calendar')) return '';
+  return `<section class="card cal-setup">
+    <h2>One step to finish the calendar</h2>
+    <p>Your sheet's script needs its new version so the sheet can hold calendar entries. Until then, what you add here stays on this device and syncs after the update. Everything else keeps syncing as usual.</p>
+    <ol>
+      <li>Open the <a href="https://raw.githubusercontent.com/Reza31342/life-tracker/main/apps-script/Code.gs" target="_blank" rel="noopener">new script</a>, select all of it and copy it.</li>
+      <li>In your Google Sheet: <b>Extensions → Apps Script</b>. Replace all the code there with the copy and save.</li>
+      <li><b>Deploy → Manage deployments</b> → the pencil → <b>Version: New version</b> → <b>Deploy</b>.</li>
+    </ol>
+    <p class="muted small">Your link and key stay the same. The script then adds a "calendar" tab to your sheet by itself. Press Sync now (Settings) or reopen the app.</p>
+  </section>`;
+}
+
+function calChip(e) {
+  const t = timeRange(e);
+  return `<span class="ce k-${e.kind}">${t ? `<i>${esc(t.split('–')[0])}</i>` : ''}${esc(e.title)}</span>`;
+}
+
+function viewCalendar() {
+  const t = today();
+  const month = ui.calMonth || t.slice(0, 7);
+  const sel = ui.calDay && ui.calDay.slice(0, 7) === month ? ui.calDay : month === t.slice(0, 7) ? t : `${month}-01`;
+  const days = monthGrid(month);
+  const byDay = expand(calEntries(), days[0], days[41]);
+  const due = new Map();
+  for (const task of liveTasks()) {
+    if (task.status === 'done' || !isDateKey(task.deadline)) continue;
+    if (!due.has(task.deadline)) due.set(task.deadline, []);
+    due.get(task.deadline).push(task);
+  }
+  const cells = days.map((k) => {
+    const list = byDay.get(k) || [];
+    const note = list.find((e) => e.kind === 'note');
+    const items = list.filter((e) => e.kind !== 'note');
+    const tasks = due.get(k) || [];
+    const chips = [...items.map(calChip), ...tasks.map((x) => `<span class="ce k-task">☐ ${esc(x.title)}</span>`)];
+    const dots = [...items.map((e) => e.kind), ...tasks.map(() => 'task')].slice(0, 5).map((kind) => `<i class="k-${kind}"></i>`).join('');
+    const count = items.length + tasks.length;
+    const cls = ['cd', k.slice(0, 7) !== month && 'out', k === t && 'today', k === sel && 'sel', k < t && 'past', note && 'has-note'].filter(Boolean).join(' ');
+    return `<button type="button" class="${cls}" data-act="cal-pick" data-key="${k}" aria-label="${esc(calLongDate(k))}${count ? `, ${count} ${count === 1 ? 'entry' : 'entries'}` : ''}${note ? ', with a note' : ''}">
+      <span class="cd-n">${+k.slice(8)}</span>
+      ${note ? `<span class="cd-note">${esc(note.title)}</span>` : ''}
+      <span class="cd-list">${chips.slice(0, 3).join('')}${chips.length > 3 ? `<span class="cd-more">+${chips.length - 3} more</span>` : ''}</span>
+      <span class="cd-dots">${dots}</span>
+    </button>`;
+  }).join('');
+  return `<div class="cal-page">
+    ${calSetupCard()}
+    <div class="cal-main">
+      <section class="card cal-month">
+        <header class="cal-top">
+          <h1>${monthTitle(month)}</h1>
+          <div class="cal-nav">
+            <button type="button" data-act="cal-month" data-n="-1" aria-label="Previous month">‹</button>
+            <button type="button" data-act="cal-month" data-n="0">Today</button>
+            <button type="button" data-act="cal-month" data-n="1" aria-label="Next month">›</button>
+          </div>
+          <button type="button" class="primary" data-act="cal-add" data-key="${sel}">+ Add</button>
+        </header>
+        <div class="cal-wdays">${WEEKDAYS.map((w) => `<span>${w}</span>`).join('')}</div>
+        <div class="cal-grid">${cells}</div>
+        <div class="cal-legend">${['class', 'deadline', 'exam', 'interview', 'event'].map((k) => `<span><i class="k-${k}"></i>${KIND_LABEL[k]}</span>`).join('')}<span><i class="k-task"></i>Task due</span></div>
+      </section>
+      ${calAgenda(sel, byDay.get(sel) || [], due.get(sel) || [])}
+    </div>
+  </div>`;
+}
+
+function calAgenda(key, list, tasks) {
+  const note = list.find((e) => e.kind === 'note');
+  const items = list.filter((e) => e.kind !== 'note');
+  const rows = items.map((e) => {
+    const meta = [KIND_LABEL[e.kind], e.place, describeRepeat(e)].filter(Boolean).map(esc).join(' · ');
+    return `<li><button type="button" class="ca-item k-${e.kind}" data-act="cal-open" data-id="${esc(e.id)}" data-key="${key}">
+      <span class="ca-time">${esc(timeRange(e) || 'All day')}</span>
+      <span class="ca-main"><span class="ca-title">${esc(e.title)}</span><span class="ca-meta">${meta}</span>${e.note ? `<span class="ca-desc">${esc(e.note)}</span>` : ''}</span>
+    </button></li>`;
+  });
+  const due = tasks.map((x) => `<li><button type="button" class="ca-item k-task" data-act="edit-task" data-id="${esc(x.id)}">
+      <span class="ca-time">Due</span>
+      <span class="ca-main"><span class="ca-title">${esc(x.title)}</span><span class="ca-meta">Task${x.importance && !x.claudeDecides ? ` · ${esc(x.importance)}` : ''}</span></span>
+    </button></li>`);
+  return `<aside class="card cal-agenda" aria-label="${esc(calLongDate(key))}">
+    <div class="ca-head"><h2>${key === today() ? 'Today · ' : ''}${esc(calLongDate(key))}</h2>
+      <button type="button" class="ghost" data-act="cal-add" data-key="${key}">+ Add</button></div>
+    <label class="ca-note"><span class="lbl">Note for this day</span>
+      <textarea data-cal-note="${key}" rows="2" placeholder="Anything to remember on this day">${esc(note?.title || '')}</textarea></label>
+    <ul class="ca-list">${[...rows, ...due].join('') || '<li class="empty">Nothing on this day.</li>'}</ul>
+  </aside>`;
+}
+
+// One note per day: a calendar row of kind "note" on that date. Emptying it deletes the row.
+function saveDayNote(key, text) {
+  const value = text.replace(/\s+$/, '');
+  const cur = dayNoteOf(key);
+  if ((!cur && !value) || (cur && cur.title === value)) return;
+  const now = nowIso();
+  if (cur && !value) write('calendar', { ...cur, deletedAt: now }, 'Removed day note');
+  else if (cur) write('calendar', { ...cur, title: value }, 'Edited day note');
+  else {
+    write('calendar', {
+      id: newId(), kind: 'note', title: value, date: key, start: '', end: '', repeat: '', until: '', skip: '',
+      place: '', note: '', createdAt: now, deletedAt: '',
+    }, 'Added day note');
+  }
+}
+
+// Shows a changed day note in its grid cell without redrawing the page (a redraw could swallow
+// the click that moved the focus away from the note).
+function paintDayNote(key) {
+  const cell = document.querySelector(`.cd[data-key="${key}"]`);
+  if (!cell) return;
+  const note = dayNoteOf(key);
+  cell.classList.toggle('has-note', !!note);
+  let n = cell.querySelector('.cd-note');
+  if (note) {
+    if (!n) { n = document.createElement('span'); n.className = 'cd-note'; cell.querySelector('.cd-n').after(n); }
+    n.textContent = note.title;
+  } else n?.remove();
+}
+
+const REPEATS = [['none', "Doesn't repeat"], ['daily', 'Every day'], ['weekly', 'Every week'], ['biweekly', 'Every 2 weeks'], ['monthly', 'Every month']];
+
+// The pop-up for adding or changing an entry. `day` is the day it was opened from (for "Skip").
+function openCalEntry(id, { date, day } = {}) {
+  const dlg = $('#edit');
+  if (!dlg) return;
+  const e = id ? calEntries().find((x) => x.id === id) : null;
+  const d = e?.date || date || today();
+  const kind = e?.kind && e.kind !== 'note' ? e.kind : (ui.calKind || 'class');
+  const r = parseRepeat(e?.repeat);
+  const freq = e ? r.freq : 'none';
+  const days = r.days.length ? r.days : [calWeekday(d)];
+  const recurring = e && freq !== 'none';
+  dlg.innerHTML = `<form id="cal-form" class="quick open always edit-form cal-form" data-id="${esc(e?.id || '')}" data-day="${esc(day || '')}" autocomplete="off">
+    <div class="edit-head"><h2 id="edit-title" tabindex="-1">${e ? 'Edit entry' : 'New entry'}</h2><button type="button" class="x" data-act="edit-close" aria-label="Close">×</button></div>
+    <div class="cf-kinds" role="radiogroup" aria-label="Kind">${CAL_KINDS.filter((k) => k !== 'note').map((k) => `<label class="cf-kind k-${k}"><input type="radio" name="kind" value="${k}"${k === kind ? ' checked' : ''}><span>${KIND_LABEL[k]}</span></label>`).join('')}</div>
+    <label class="ef"><span class="lbl">Title</span><input name="title" required maxlength="200" value="${esc(e?.title || '')}" placeholder="e.g. Biophysics lecture, Optics exam, Interview at Charité"></label>
+    <div class="cf-row">
+      ${dateField('date', 'Date', d, { required: true })}
+      <label class="ef cf-time"><span class="lbl">Start</span><input name="start" type="time" value="${esc(e?.start || '')}"></label>
+      <label class="ef cf-time"><span class="lbl">End</span><input name="end" type="time" value="${esc(e?.end || '')}"></label>
+    </div>
+    <div class="cf-row">
+      <label class="ef cf-freq"><span class="lbl">Repeat</span><select name="freq">${REPEATS.map(([v, l]) => `<option value="${v}"${v === freq ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+      <div class="cf-rep"${freq === 'none' ? ' hidden' : ''}>${dateField('until', 'Until', e?.until || '', { empty: 'No end' })}</div>
+    </div>
+    <div class="cf-wd"${freq === 'weekly' || freq === 'biweekly' ? '' : ' hidden'} role="group" aria-label="On these days">${WEEKDAYS.map((w, i) => `<label><input type="checkbox" name="wd" value="${i + 1}"${days.includes(i + 1) ? ' checked' : ''}><span>${w}</span></label>`).join('')}</div>
+    <label class="ef"><span class="lbl">Place</span><input name="place" maxlength="200" value="${esc(e?.place || '')}" placeholder="Optional, e.g. Room 1.201 or Zoom"></label>
+    <label class="ef"><span class="lbl">Note</span><textarea name="note" rows="2" placeholder="Optional">${esc(e?.note || '')}</textarea></label>
+    <div class="edit-foot">
+      ${e ? `<button type="button" class="ghost danger" data-act="cal-delete">${recurring ? 'Delete all' : 'Delete'}</button>` : ''}
+      ${recurring && day ? `<button type="button" class="ghost" data-act="cal-skip">Skip ${esc(calLongDate(day))}</button>` : ''}
+      <span class="grow"></span>
+      <button type="button" class="ghost" data-act="edit-close">Cancel</button>
+      <button type="submit" class="primary">${e ? 'Save' : 'Add'}</button>
+    </div>
+  </form>`;
+  dlg.showModal();
+  // New: straight to the title. Existing: the heading, so no field or keyboard pops up by itself.
+  dlg.querySelector(e ? '#edit-title' : 'input[name=title]').focus();
+}
+
+function saveCalEntry(form) {
+  const f = new FormData(form);
+  const title = String(f.get('title') || '').trim();
+  const date = String(f.get('date') || '');
+  if (!title || !isDateKey(date)) return;
+  const e = form.dataset.id ? calEntries().find((x) => x.id === form.dataset.id) : null;
+  const freq = String(f.get('freq') || 'none');
+  const wd = f.getAll('wd').map(Number).filter((n) => n >= 1 && n <= 7);
+  const kind = CAL_KINDS.includes(String(f.get('kind'))) ? String(f.get('kind')) : 'event';
+  let start = cleanTime(f.get('start'));
+  let end = cleanTime(f.get('end'));
+  if (start && end && end < start) [start, end] = [end, start];
+  const weekly = freq === 'weekly' || freq === 'biweekly';
+  const rec = {
+    id: e?.id || newId(),
+    kind,
+    title: title.slice(0, 200),
+    date,
+    start,
+    end: start ? end : '',
+    repeat: formatRepeat({ freq, days: weekly ? (wd.length ? wd : [calWeekday(date)]) : [] }),
+    until: freq !== 'none' && isDateKey(String(f.get('until') || '')) ? String(f.get('until')) : '',
+    skip: freq === 'none' ? '' : (e?.skip || ''),
+    place: String(f.get('place') || '').trim().slice(0, 200),
+    note: String(f.get('note') || '').trim().slice(0, 2000),
+    createdAt: e?.createdAt || nowIso(),
+    deletedAt: '',
+  };
+  write('calendar', rec, e ? 'Edited calendar entry' : 'Added calendar entry');
+  ui.calKind = kind;
+  if (!e) { ui.calDay = date; ui.calMonth = date.slice(0, 7); }
+  closeEdit();
+  render();
+  toast(e ? 'Saved' : `Added “${rec.title.slice(0, 40)}”`, { undo: true });
+}
+
 /* ---------- task whiteboard ---------- */
 
 const readBoard = () => parseBoard(store.setting(BOARD_KEY, ''));
@@ -1425,7 +1644,7 @@ function mountBoardPage() {
 
 /* ---------- shell ---------- */
 
-const VIEWS = { home: viewHome, tasks: viewTasks, board: viewBoard, picks: viewPicks, trends: viewTrends, settings: viewSettings };
+const VIEWS = { home: viewHome, tasks: viewTasks, calendar: viewCalendar, board: viewBoard, picks: viewPicks, trends: viewTrends, settings: viewSettings };
 
 function currentRoute() {
   const h = location.hash.slice(1);
@@ -1552,6 +1771,32 @@ document.addEventListener('click', (e) => {
   const { act, id } = el.dataset;
   if (act === 'undo') return undoLast();
   if (act === 'sort') { prefs.sort = el.dataset.sort; savePrefs(); return render(); }
+  if (act === 'cal-month') {
+    const n = +el.dataset.n;
+    const base = ui.calMonth || today().slice(0, 7);
+    if (n === 0) { ui.calMonth = today().slice(0, 7); ui.calDay = today(); } else { ui.calMonth = shiftMonth(base, n); ui.calDay = ''; }
+    return render();
+  }
+  if (act === 'cal-pick') {
+    const k = el.dataset.key;
+    ui.calDay = k;
+    if (k.slice(0, 7) !== (ui.calMonth || today().slice(0, 7))) ui.calMonth = k.slice(0, 7);
+    render();
+    if (window.matchMedia('(max-width: 900px)').matches) $('.cal-agenda')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+  if (act === 'cal-add') return openCalEntry('', { date: el.dataset.key });
+  if (act === 'cal-open') return openCalEntry(el.dataset.id, { day: el.dataset.key });
+  if (act === 'cal-delete' || act === 'cal-skip') {
+    const form = el.closest('form');
+    const ent = calEntries().find((x) => x.id === form?.dataset.id);
+    if (!ent) return closeEdit();
+    if (act === 'cal-delete') write('calendar', { ...ent, deletedAt: nowIso() }, 'Deleted calendar entry');
+    else write('calendar', { ...ent, skip: [...new Set([...skipList(ent.skip), form.dataset.day])].sort().join(', ') }, 'Skipped one day');
+    closeEdit();
+    render();
+    return toast(act === 'cal-delete' ? `Deleted “${ent.title.slice(0, 40)}”` : 'Skipped that day', { undo: true });
+  }
   if (act === 'task-layout') { prefs.taskLayout = el.dataset.v === 'tags' ? 'tags' : 'list'; savePrefs(); return render(); }
   if (act === 'new-in-tag') return openNewTask(el.dataset.tag || '');
   if (act === 'photo-open') return openPhoto();
@@ -1653,6 +1898,12 @@ document.addEventListener('change', (e) => {
     return;
   }
   if (t.form && t.form.id === 'log') onLog(t.form, t.name);
+  if (t.dataset && t.dataset.calNote) { saveDayNote(t.dataset.calNote, t.value); paintDayNote(t.dataset.calNote); }
+  // Repeat: show the weekdays and "Until" only when they apply.
+  if (t.form?.id === 'cal-form' && t.name === 'freq') {
+    t.form.querySelectorAll('.cf-rep').forEach((n) => { n.hidden = t.value === 'none'; });
+    t.form.querySelector('.cf-wd').hidden = !(t.value === 'weekly' || t.value === 'biweekly');
+  }
 });
 
 document.addEventListener('input', (e) => {
@@ -1699,6 +1950,7 @@ document.addEventListener('submit', (e) => {
   if (form.dataset.pick) return taskFromPick(form, form.dataset.pick);
   if (form.dataset.form === 'quick') return addTask(form);
   if (form.id === 'edit-form') return form.dataset.new ? addFromDialog(form) : saveEdit(form);
+  if (form.id === 'cal-form') return saveCalEntry(form);
   if (form.id === 'connect-form') return saveConnection(form);
   if (form.id === 'profile-form') return saveProfile(form);
   if (form.id === 'import-form') return importPicks(form);

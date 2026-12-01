@@ -1,0 +1,103 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  parseRepeat, formatRepeat, occursOn, expand, monthGrid, shiftMonth, weekday, describeRepeat,
+  timeRange, cleanTime, monthTitle, byTime, addDays,
+} from '../calendar.js';
+
+test('weekday: 2026-12-01 is a Tuesday, Monday is 1 and Sunday 7', () => {
+  assert.equal(weekday('2026-12-01'), 2);
+  assert.equal(weekday('2026-12-06'), 7);
+  assert.equal(weekday('2026-12-07'), 1);
+  assert.equal(addDays('2026-12-31', 1), '2027-01-01');
+  assert.equal(addDays('2027-03-28', 1), '2027-03-29'); // daylight saving change doesn't matter
+});
+
+test('repeat rules read and write back', () => {
+  assert.deepEqual(parseRepeat('weekly:3,1,3'), { freq: 'weekly', days: [1, 3] });
+  assert.deepEqual(parseRepeat(''), { freq: 'none', days: [] });
+  assert.deepEqual(parseRepeat('every tuesday'), { freq: 'none', days: [] });
+  assert.equal(formatRepeat({ freq: 'biweekly', days: [4, 2] }), 'biweekly:2,4');
+  assert.equal(formatRepeat({ freq: 'none' }), '');
+});
+
+test('a one-time entry happens on its day only', () => {
+  const e = { date: '2026-12-10', repeat: '' };
+  assert.ok(occursOn(e, '2026-12-10'));
+  assert.ok(!occursOn(e, '2026-12-17'));
+  assert.ok(!occursOn({ ...e, deletedAt: '2026-12-01T00:00:00Z' }, '2026-12-10'));
+});
+
+test('a weekly class: its weekdays, from its first day until its last, minus skipped dates', () => {
+  const lecture = { date: '2026-10-19', repeat: 'weekly:1,3', until: '2027-02-12', skip: '2026-12-23, 2026-12-28' };
+  assert.ok(!occursOn(lecture, '2026-10-12')); // before it starts
+  assert.ok(occursOn(lecture, '2026-12-07')); // Monday
+  assert.ok(occursOn(lecture, '2026-12-09')); // Wednesday
+  assert.ok(!occursOn(lecture, '2026-12-08')); // Tuesday
+  assert.ok(!occursOn(lecture, '2026-12-23')); // skipped
+  assert.ok(!occursOn(lecture, '2026-12-28')); // skipped
+  assert.ok(occursOn(lecture, '2027-02-10'));
+  assert.ok(!occursOn(lecture, '2027-02-15')); // after it ends
+  assert.ok(occursOn({ date: '2026-12-01', repeat: 'weekly' }, '2026-12-08')); // plain weekly: same weekday
+});
+
+test('every second week counts from the week it starts', () => {
+  const e = { date: '2026-12-02', repeat: 'biweekly:3' };
+  assert.ok(occursOn(e, '2026-12-02'));
+  assert.ok(!occursOn(e, '2026-12-09'));
+  assert.ok(occursOn(e, '2026-12-16'));
+  assert.ok(occursOn(e, '2027-01-13'));
+});
+
+test('monthly skips months without that day; daily every day', () => {
+  const e = { date: '2026-10-31', repeat: 'monthly' };
+  assert.ok(occursOn(e, '2026-12-31'));
+  assert.ok(!occursOn(e, '2026-11-30'));
+  assert.ok(occursOn({ date: '2026-12-01', repeat: 'daily', until: '2026-12-03' }, '2026-12-03'));
+  assert.ok(!occursOn({ date: '2026-12-01', repeat: 'daily', until: '2026-12-03' }, '2026-12-04'));
+});
+
+test('expand puts entries on their days in a sensible order', () => {
+  const entries = [
+    { id: 'a', kind: 'class', title: 'Optics', date: '2026-12-01', start: '14:00', repeat: 'weekly' },
+    { id: 'b', kind: 'class', title: 'Biophysics', date: '2026-12-01', start: '09:15', repeat: 'weekly' },
+    { id: 'c', kind: 'deadline', title: 'Report', date: '2026-12-08' },
+    { id: 'd', kind: 'note', title: 'Bring ID', date: '2026-12-08' },
+    { id: 'e', kind: 'exam', title: 'Gone', date: '2026-12-08', deletedAt: '2026-12-01T00:00:00Z' },
+  ];
+  const m = expand(entries, '2026-12-01', '2026-12-31');
+  assert.deepEqual(m.get('2026-12-01').map((e) => e.id), ['b', 'a']);
+  assert.deepEqual(m.get('2026-12-08').map((e) => e.id), ['d', 'c', 'b', 'a']);
+  assert.equal(m.get('2026-12-02'), undefined);
+  assert.equal([...m.keys()].length, 5); // the five Tuesdays
+  assert.ok(byTime({ kind: 'event', start: '' }, { kind: 'event', start: '08:00' }) < 0);
+});
+
+test('month grid starts on Monday and covers six weeks', () => {
+  const g = monthGrid('2026-12');
+  assert.equal(g.length, 42);
+  assert.equal(g[0], '2026-11-30');
+  assert.equal(weekday(g[0]), 1);
+  assert.ok(g.includes('2026-12-31'));
+  assert.equal(shiftMonth('2026-12', 1), '2027-01');
+  assert.equal(shiftMonth('2026-01', -1), '2025-12');
+  assert.equal(monthTitle('2026-12'), 'December 2026');
+});
+
+test('readable repeat and times', () => {
+  assert.equal(describeRepeat({ date: '2026-10-19', repeat: 'weekly:1,3', until: '2027-02-12' }), 'Every Mon and Wed until 12 Feb');
+  assert.equal(describeRepeat({ date: '2026-12-02', repeat: 'biweekly' }), 'Every 2 weeks on Wed');
+  assert.equal(describeRepeat({ date: '2026-12-01', repeat: 'monthly' }), 'Every month on the 1st');
+  assert.equal(describeRepeat({ date: '2026-12-22', repeat: 'monthly' }), 'Every month on the 22nd');
+  assert.equal(describeRepeat({ date: '2026-12-11', repeat: 'monthly' }), 'Every month on the 11th');
+  assert.equal(describeRepeat({ date: '2026-12-01', repeat: '' }), '');
+  assert.equal(timeRange({ start: '09:15', end: '10:45' }), '9:15–10:45');
+  assert.equal(timeRange({ start: '14:00' }), '14:00');
+  assert.equal(timeRange({}), '');
+  assert.equal(cleanTime('9'), '09:00');
+  assert.equal(cleanTime('9.15'), '09:15');
+  assert.equal(cleanTime('1415'), '14:15');
+  assert.equal(cleanTime('2:30 pm'), '14:30');
+  assert.equal(cleanTime('25:00'), '');
+  assert.equal(cleanTime('soon'), '');
+});

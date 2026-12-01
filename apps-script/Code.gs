@@ -12,12 +12,21 @@
  * Every request must carry the key; without it the link returns nothing.
  * To lock out every device, run "setup" again. It makes a new key, and the old one stops working.
  * After changing this code: Deploy > Manage deployments > edit > Version: New version > Deploy.
+ * The link and the key stay the same.
+ *
+ * The app reads and writes tabs whose names start with a small letter (tasks, days, calendar, ...).
+ * Tabs whose names start with "_" (like _schema) are never touched. When the app asks for a tab
+ * that isn't there yet (a newer app feature), this script adds it with the app's column names,
+ * so new features need no change here.
  *
  * This script can only open this one spreadsheet.
  * @OnlyCurrentDoc
  */
 
-const TABS = ['tasks', 'days', 'cigs', 'picks', 'settings'];
+const VERSION = 2;
+const CORE_TABS = ['tasks', 'days', 'cigs', 'picks', 'settings']; // must exist; never added by the script
+const TAB_NAME = /^[a-z][a-z0-9_]{0,39}$/;
+const COL_NAME = /^[a-z][a-z0-9_]{0,39}$/;
 const MAX_COLS = 26;
 const KEY_PROP = 'APP_KEY';
 
@@ -48,8 +57,8 @@ function doPost(e) {
     return reply_({ ok: false, code: 'bad_key', error: 'The key does not match.' });
   }
   try {
-    if (req.action === 'ping') return reply_({ ok: true, title: SpreadsheetApp.getActiveSpreadsheet().getName() });
-    if (req.action === 'pull') return reply_({ ok: true, tabs: pull_(req.widths) });
+    if (req.action === 'ping') return reply_({ ok: true, title: SpreadsheetApp.getActiveSpreadsheet().getName(), version: VERSION });
+    if (req.action === 'pull') return reply_({ ok: true, version: VERSION, tabs: pull_(req.widths, req.headers) });
     if (req.action === 'write') {
       const res = write_(req);
       return reply_({ ok: true, updated: res.updated, appended: res.appended });
@@ -60,14 +69,23 @@ function doPost(e) {
   }
 }
 
-// Every app tab, header first, up to the last row with anything in it. Typed values
-// (numbers, booleans) stay typed; a real date cell is sent as it is shown.
-function pull_(widths) {
+// Every tab the app asks for, header first, up to the last row with anything in it. Typed values
+// (numbers, booleans) stay typed; a real date cell is sent as it is shown. A missing tab that the
+// app sent column names for is added; one without column names is left out of the reply.
+function pull_(widths, headers) {
+  if (!widths || typeof widths !== 'object') throw fail_('bad_request', 'No tabs asked for.');
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const out = {};
-  TABS.forEach(function (tab) {
-    const width = width_(widths && widths[tab]);
-    const sheet = sheet_(ss, tab);
+  Object.keys(widths).forEach(function (tab) {
+    if (!TAB_NAME.test(tab)) throw fail_('bad_request', 'Unknown tab.');
+    const width = width_(widths[tab]);
+    let sheet = ss.getSheetByName(tab);
+    if (!sheet) {
+      if (CORE_TABS.indexOf(tab) >= 0) throw fail_('missing_tab', 'The sheet has no "' + tab + '" tab.');
+      const head = headers && headers[tab];
+      if (!Array.isArray(head)) return;
+      sheet = addTab_(ss, tab, head);
+    }
     const last = sheet.getLastRow();
     if (last < 1) {
       out[tab] = [];
@@ -206,10 +224,32 @@ function width_(n) {
 }
 
 function sheet_(ss, tab) {
-  if (TABS.indexOf(tab) < 0) throw fail_('bad_request', 'Unknown tab.');
+  if (!TAB_NAME.test(String(tab))) throw fail_('bad_request', 'Unknown tab.');
   const sheet = ss.getSheetByName(tab);
   if (!sheet) throw fail_('missing_tab', 'The sheet has no "' + tab + '" tab.');
   return sheet;
+}
+
+// Adds a tab with the app's column names in row 1 (bold, frozen). Locked, so two devices asking
+// at once make one tab.
+function addTab_(ss, tab, head) {
+  if (!head.length || head.length > MAX_COLS || !head.every(function (h) { return COL_NAME.test(String(h)); })) {
+    throw fail_('bad_request', 'Bad column names.');
+  }
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) throw fail_('busy', 'The sheet is busy. Sync will try again.');
+  try {
+    let sheet = ss.getSheetByName(tab);
+    if (sheet) return sheet;
+    sheet = ss.insertSheet(tab);
+    const top = sheet.getRange(1, 1, 1, head.length);
+    top.setValues([head.map(String)]);
+    top.setFontWeight('bold');
+    sheet.setFrozenRows(1);
+    return sheet;
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function same_(a, b) {

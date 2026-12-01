@@ -72,11 +72,14 @@ export function createBridge({ url, key, fetch: fetchImpl = (...a) => globalThis
       return (await post({ action: 'ping' })).title || '';
     },
     // Every app tab, header row first: { tab: rows }.
+    // Optional tabs carry their column names, so a newer script can add them when missing; an
+    // older script leaves them out, and they come back missing.
     async pull() {
       const widths = Object.fromEntries(APP_TABS.map((t) => [t, TABS[t].cols.length]));
-      const tabs = (await post({ action: 'pull', widths })).tabs || {};
+      const headers = Object.fromEntries(APP_TABS.filter((t) => TABS[t].optional).map((t) => [t, TABS[t].cols.map((c) => c[0])]));
+      const tabs = (await post({ action: 'pull', widths, headers })).tabs || {};
       for (const t of APP_TABS) {
-        if (!Array.isArray(tabs[t])) throw new BridgeError(`The sheet script sent no "${t}" tab`, 'bad_reply');
+        if (!TABS[t].optional && !Array.isArray(tabs[t])) throw new BridgeError(`The sheet script sent no "${t}" tab`, 'bad_reply');
       }
       return tabs;
     },

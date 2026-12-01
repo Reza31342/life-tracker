@@ -91,6 +91,30 @@ export const TABS = {
       ['updated_at', 'updatedAt', 'text'],
     ],
   },
+  // Classes, deadlines, exams, interviews, events and day notes (see calendar.js).
+  // Optional: a sheet script from before 2026-12 doesn't send it; the app then keeps calendar
+  // edits on the device and syncs everything else. A newer script adds the tab when asked.
+  calendar: {
+    key: 'id',
+    optional: true,
+    cols: [
+      ['id', 'id', 'text'],
+      ['kind', 'kind', 'text'],
+      ['title', 'title', 'text'],
+      ['date', 'date', 'text'],
+      ['start', 'start', 'text'],
+      ['end', 'end', 'text'],
+      ['repeat', 'repeat', 'text'],
+      ['until', 'until', 'text'],
+      ['skip', 'skip', 'text'],
+      ['place', 'place', 'text'],
+      ['note', 'note', 'text'],
+      ['created_at', 'createdAt', 'text'],
+      ['updated_at', 'updatedAt', 'text'],
+      ['updated_by', 'updatedBy', 'text'],
+      ['deleted_at', 'deletedAt', 'text'],
+    ],
+  },
 };
 
 // Screentime is written by Claude only and is not shown in the app, so the app does not sync it.

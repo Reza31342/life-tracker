@@ -203,6 +203,11 @@ export class Store {
     return [...byKey.values()];
   }
 
+  // False when the last read from the sheet came back without this (optional) tab.
+  hasTab(tab) {
+    return !(this.data.missingTabs || []).includes(tab);
+  }
+
   remoteMap(tab) {
     return dedupe(this.data.cache[tab] || [], TABS[tab].key);
   }
@@ -219,6 +224,7 @@ export class Store {
   // Replaces the cache with a fresh read from the sheet and applies the sheet's time settings.
   setCache(parsed) {
     this.data.cache = parsed;
+    this.data.missingTabs = APP_TABS.filter((t) => !Array.isArray(parsed[t]));
     this.data.pulledAt = new Date().toISOString();
     const map = dedupe(parsed.settings || [], 'key');
     const val = (k) => (map.get(k) || {}).value;

@@ -1,0 +1,128 @@
+// Calendar entries: classes and lectures that repeat, deadlines, exams, interviews, other events,
+// and a note per day. One row per entry in the sheet's "calendar" tab. Pure functions only.
+//
+// repeat: ''           once, on `date`
+//         'daily'      every day from `date`
+//         'weekly:1,3' every week on those weekdays (1 = Monday ... 7 = Sunday); 'weekly' alone
+//                      means the weekday of `date`
+//         'biweekly:2' every second week (counted from the week of `date`), same weekday rules
+//         'monthly'    on the same day of each month (skipped in months that are too short)
+// until: last day it can happen (empty: no end). skip: dates it doesn't happen, comma-separated.
+
+export const KINDS = ['class', 'deadline', 'exam', 'interview', 'event', 'note'];
+export const KIND_LABEL = { class: 'Class', deadline: 'Deadline', exam: 'Exam', interview: 'Interview', event: 'Event', note: 'Note' };
+export const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+const isKey = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
+const utc = (key) => { const [y, m, d] = key.split('-').map(Number); return Date.UTC(y, m - 1, d); };
+const keyOfUtc = (t) => new Date(t).toISOString().slice(0, 10);
+export const addDays = (key, n) => keyOfUtc(utc(key) + n * 86400000);
+export const weekday = (key) => ((new Date(utc(key)).getUTCDay() + 6) % 7) + 1; // 1 = Monday
+const mondayOf = (key) => addDays(key, 1 - weekday(key));
+const daysBetween = (a, b) => Math.round((utc(b) - utc(a)) / 86400000);
+
+export function parseRepeat(s) {
+  const m = String(s || '').trim().toLowerCase().match(/^(daily|weekly|biweekly|monthly)(?::\s*([1-7](?:\s*,\s*[1-7])*))?$/);
+  if (!m) return { freq: 'none', days: [] };
+  const days = m[2] ? [...new Set(m[2].split(',').map((d) => +d.trim()))].sort() : [];
+  return { freq: m[1], days };
+}
+
+export function formatRepeat({ freq, days = [] }) {
+  if (!freq || freq === 'none') return '';
+  if ((freq === 'weekly' || freq === 'biweekly') && days.length) return `${freq}:${[...new Set(days)].sort().join(',')}`;
+  return freq;
+}
+
+export const skipList = (s) => String(s || '').split(/[\s,;]+/).filter(isKey);
+
+// Does this entry happen on `key`?
+export function occursOn(e, key) {
+  if (!e || e.deletedAt || !isKey(e.date) || !isKey(key)) return false;
+  if (key < e.date) return false;
+  if (isKey(e.until) && key > e.until) return false;
+  const r = parseRepeat(e.repeat);
+  if (r.freq === 'none') return key === e.date;
+  if (skipList(e.skip).includes(key)) return false;
+  if (r.freq === 'daily') return true;
+  if (r.freq === 'monthly') return key.slice(8) === e.date.slice(8);
+  const days = r.days.length ? r.days : [weekday(e.date)];
+  if (!days.includes(weekday(key))) return false;
+  if (r.freq === 'biweekly') return (daysBetween(mondayOf(e.date), mondayOf(key)) / 7) % 2 === 0;
+  return true;
+}
+
+// Order within a day: the day note first, then all-day entries (deadlines before others), then
+// timed entries by start time.
+const KIND_ORDER = { note: 0, deadline: 1, exam: 2, interview: 3, class: 4, event: 5 };
+export function byTime(a, b) {
+  const an = a.kind === 'note' ? 0 : a.start ? 2 : 1;
+  const bn = b.kind === 'note' ? 0 : b.start ? 2 : 1;
+  if (an !== bn) return an - bn;
+  if (an === 2 && a.start !== b.start) return a.start < b.start ? -1 : 1;
+  return (KIND_ORDER[a.kind] ?? 9) - (KIND_ORDER[b.kind] ?? 9) || String(a.title).localeCompare(String(b.title));
+}
+
+// Every day from `from` to `to` (inclusive) with the entries that happen on it.
+export function expand(entries, from, to) {
+  const out = new Map();
+  const live = entries.filter((e) => !e.deletedAt && isKey(e.date) && e.date <= to && (!isKey(e.until) || e.until >= from));
+  for (let k = from; k <= to; k = addDays(k, 1)) {
+    const list = live.filter((e) => occursOn(e, k)).sort(byTime);
+    if (list.length) out.set(k, list);
+  }
+  return out;
+}
+
+// The 6 x 7 days shown for a month (YYYY-MM), starting on the Monday on or before the 1st.
+export function monthGrid(month) {
+  const first = `${month}-01`;
+  const start = mondayOf(first);
+  return Array.from({ length: 42 }, (_, i) => addDays(start, i));
+}
+
+export const shiftMonth = (month, n) => {
+  const [y, m] = month.split('-').map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + n, 1));
+  return d.toISOString().slice(0, 7);
+};
+
+export const monthTitle = (month) => `${MONTHS[+month.slice(5) - 1]} ${month.slice(0, 4)}`;
+export const shortDate = (key) => `${+key.slice(8)} ${MONTHS[+key.slice(5, 7) - 1].slice(0, 3)}`;
+
+const ordinal = (n) => { const sfx = ['th', 'st', 'nd', 'rd']; const v = n % 100; return n + (sfx[(v - 20) % 10] || sfx[v] || sfx[0]); };
+
+// "Every Mon and Wed until 13 Feb", "Every 2 weeks on Tue", "Every day", "Every month on the 5th".
+export function describeRepeat(e) {
+  const r = parseRepeat(e.repeat);
+  if (r.freq === 'none') return '';
+  const days = (r.days.length ? r.days : [weekday(e.date)]).map((d) => WEEKDAYS[d - 1]);
+  const list = days.length > 1 ? `${days.slice(0, -1).join(', ')} and ${days[days.length - 1]}` : days[0];
+  let s = r.freq === 'daily' ? 'Every day'
+    : r.freq === 'weekly' ? `Every ${list}`
+      : r.freq === 'biweekly' ? `Every 2 weeks on ${list}`
+        : `Every month on the ${ordinal(+e.date.slice(8))}`;
+  if (isKey(e.until)) s += ` until ${shortDate(e.until)}`;
+  return s;
+}
+
+// "9:15–10:45", "from 14:00", or '' for all day.
+export function timeRange(e) {
+  const t = (s) => String(s || '').replace(/^0(\d)/, '$1');
+  if (e.start && e.end) return `${t(e.start)}–${t(e.end)}`;
+  if (e.start) return t(e.start);
+  return '';
+}
+
+// Lenient time reading for typed times: "9", "9.15", "915", "09:15", "9:15 pm" -> "09:15", or '' if not a time.
+export function cleanTime(s) {
+  const m = String(s || '').trim().toLowerCase().match(/^(\d{1,2})(?:[:.h]?(\d{2}))?\s*(am|pm)?$/);
+  if (!m) return '';
+  let h = +m[1];
+  const min = m[2] ? +m[2] : 0;
+  if (m[3] === 'pm' && h < 12) h += 12;
+  if (m[3] === 'am' && h === 12) h = 0;
+  if (h > 23 || min > 59) return '';
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+}
