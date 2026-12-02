@@ -19,7 +19,7 @@ const utc = (key) => { const [y, m, d] = key.split('-').map(Number); return Date
 const keyOfUtc = (t) => new Date(t).toISOString().slice(0, 10);
 export const addDays = (key, n) => keyOfUtc(utc(key) + n * 86400000);
 export const weekday = (key) => ((new Date(utc(key)).getUTCDay() + 6) % 7) + 1; // 1 = Monday
-const mondayOf = (key) => addDays(key, 1 - weekday(key));
+export const mondayOf = (key) => addDays(key, 1 - weekday(key));
 const daysBetween = (a, b) => Math.round((utc(b) - utc(a)) / 86400000);
 
 export function parseRepeat(s) {
@@ -80,6 +80,54 @@ export function monthGrid(month) {
   const first = `${month}-01`;
   const start = mondayOf(first);
   return Array.from({ length: 42 }, (_, i) => addDays(start, i));
+}
+
+// The weeks a month touches (28 to 42 days), Monday first: weeks that lie wholly in the next
+// month are left out.
+export function monthDays(month) {
+  const g = monthGrid(month);
+  const out = [];
+  for (let w = 0; w < 6; w++) {
+    const week = g.slice(w * 7, w * 7 + 7);
+    if (week.some((k) => k.slice(0, 7) === month)) out.push(...week);
+  }
+  return out;
+}
+
+// The seven days of the week that holds `key`, Monday first.
+export const weekDays = (key) => { const m = mondayOf(key); return Array.from({ length: 7 }, (_, i) => addDays(m, i)); };
+
+// "1 – 7 Dec 2026", "30 Nov – 6 Dec 2026", "29 Dec 2025 – 4 Jan 2026".
+export function weekTitle(monday) {
+  const sun = addDays(monday, 6);
+  const mon3 = (k) => MONTHS[+k.slice(5, 7) - 1].slice(0, 3);
+  const y1 = monday.slice(0, 4);
+  const y2 = sun.slice(0, 4);
+  if (y1 !== y2) return `${+monday.slice(8)} ${mon3(monday)} ${y1} – ${+sun.slice(8)} ${mon3(sun)} ${y2}`;
+  if (monday.slice(5, 7) !== sun.slice(5, 7)) return `${+monday.slice(8)} ${mon3(monday)} – ${+sun.slice(8)} ${mon3(sun)} ${y2}`;
+  return `${+monday.slice(8)} – ${+sun.slice(8)} ${mon3(sun)} ${y2}`;
+}
+
+// The first `n` words of a title, without punctuation dangling at the end ("Apply: HU HiWi" -> "Apply: HU").
+export function firstWords(s, n = 2) {
+  const words = String(s || '').trim().split(/\s+/).filter(Boolean);
+  return words.slice(0, n).join(' ').replace(/[\s:;,.\-–—/|]+$/, '') || words.slice(0, n).join(' ');
+}
+
+// Day colours: one settings value, JSON {"2026-12-03": "blue", ...}. Unknown colours and
+// malformed dates are dropped when read.
+export const DAY_COLORS = ['yellow', 'orange', 'pink', 'blue', 'green', 'purple', 'gray'];
+export function parseDayColors(json) {
+  let raw;
+  try { raw = JSON.parse(json || '{}'); } catch { return {}; }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) if (isKey(k) && DAY_COLORS.includes(v)) out[k] = v;
+  return out;
+}
+export function serializeDayColors(map) {
+  const keys = Object.keys(map || {}).filter((k) => isKey(k) && DAY_COLORS.includes(map[k])).sort();
+  return keys.length ? JSON.stringify(Object.fromEntries(keys.map((k) => [k, map[k]]))) : '';
 }
 
 export const shiftMonth = (month, n) => {

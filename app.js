@@ -13,8 +13,10 @@ import {
   parseBoard, serializeBoard, parseInk, serializeInk, mountBoard,
 } from './board.js';
 import {
-  KINDS as CAL_KINDS, KIND_LABEL, WEEKDAYS, parseRepeat, formatRepeat, expand, monthGrid, monthTitle,
+  KINDS as CAL_KINDS, KIND_LABEL, WEEKDAYS, parseRepeat, formatRepeat, expand, monthTitle,
   describeRepeat, timeRange, cleanTime, weekday as calWeekday, skipList,
+  addDays as calAddDays, mondayOf, monthDays, weekDays, weekTitle, firstWords,
+  DAY_COLORS, parseDayColors, serializeDayColors,
 } from './calendar.js';
 
 
@@ -279,6 +281,11 @@ function setDate(field, key) {
   field.querySelector('.date-val').textContent = v ? dateLabel(v) : (field.dataset.empty || 'No deadline');
   field.querySelector('.date-btn').classList.toggle('empty', !v);
   field.querySelector('.date-clear').hidden = !v || field.dataset.required !== undefined;
+  // A calendar entry repeats on the weekday of its date until you pick weekdays yourself.
+  const form = field.closest('#cal-form');
+  if (v && form && field.querySelector('input[name=date]') && !form.dataset.wdTouched) {
+    form.querySelectorAll('.cf-wd input').forEach((b) => { b.checked = +b.value === calWeekday(v); });
+  }
   closeCal(field);
 }
 
@@ -1310,64 +1317,131 @@ function calSetupCard() {
   </section>`;
 }
 
-function calChip(e) {
-  const t = timeRange(e);
-  return `<span class="ce k-${e.kind}">${t ? `<i>${esc(t.split('–')[0])}</i>` : ''}${esc(e.title)}</span>`;
-}
+const DAY_COLOR_KEY = 'cal_colors';
+const readDayColors = () => parseDayColors(store.setting(DAY_COLOR_KEY, ''));
+const tint = (c) => (c ? ` style="--dc:${PALETTE[c]}"` : '');
+// The day the month view has selected: the picked day if it is in that month, else today, else the 1st.
+const calSel = (month, t = today()) => (ui.calDay && ui.calDay.slice(0, 7) === month ? ui.calDay : month === t.slice(0, 7) ? t : `${month}-01`);
 
-function viewCalendar() {
-  const t = today();
-  const month = ui.calMonth || t.slice(0, 7);
-  const sel = ui.calDay && ui.calDay.slice(0, 7) === month ? ui.calDay : month === t.slice(0, 7) ? t : `${month}-01`;
-  const days = monthGrid(month);
-  const byDay = expand(calEntries(), days[0], days[41]);
+function dueByDay() {
   const due = new Map();
   for (const task of liveTasks()) {
     if (task.status === 'done' || !isDateKey(task.deadline)) continue;
     if (!due.has(task.deadline)) due.set(task.deadline, []);
     due.get(task.deadline).push(task);
   }
+  return due;
+}
+
+function calChip(e) {
+  const t = timeRange(e);
+  return `<span class="ce k-${e.kind}" title="${esc(e.title)}">${t ? `<i>${esc(t.split('–')[0])}</i>` : ''}${esc(firstWords(e.title))}</span>`;
+}
+// The month grid shows the first two words of each title; the day panel and the week show all of it.
+const taskChip = (x) => `<span class="ce k-task" title="${esc(x.title)}"><b class="ce-box"></b>${esc(firstWords(x.title))}</span>`;
+const taskItem = (x, cls) => `<li class="${cls}"><input type="checkbox" data-done="${esc(x.id)}" aria-label="Done: ${esc(x.title)}">
+    <button type="button" data-act="edit-task" data-id="${esc(x.id)}"><span class="t-title">${esc(x.title)}</span><span class="t-meta">Task due${x.importance && !x.claudeDecides ? ` · ${esc(x.importance)}` : ''}</span></button></li>`;
+
+function viewCalendar() {
+  const t = today();
+  const week = prefs.calView === 'week';
+  const colors = readDayColors();
+  const due = dueByDay();
+  return `<div class="cal-page${ui.calPaint ? ' painting' : ''}${week ? ' is-week' : ''}">
+    ${calSetupCard()}
+    ${week ? calWeekView(t, colors, due) : calMonthView(t, colors, due)}
+  </div>`;
+}
+
+function calHeader(title, sub, addKey, week) {
+  const unit = week ? 'week' : 'month';
+  return `<header class="cal-top">
+      <h1>${esc(title)}${sub ? ` <small>${esc(sub)}</small>` : ''}</h1>
+      <div class="cal-nav">
+        <button type="button" data-act="cal-month" data-n="-1" aria-label="Previous ${unit}">‹</button>
+        <button type="button" data-act="cal-month" data-n="0">Today</button>
+        <button type="button" data-act="cal-month" data-n="1" aria-label="Next ${unit}">›</button>
+      </div>
+      <button type="button" class="primary" data-act="cal-add" data-key="${addKey}">+ Add</button>
+    </header>
+    <div class="cal-tools">
+      <div class="seg-tabs cal-views" role="group" aria-label="View">${[['month', 'Month'], ['week', 'Week']].map(([v, l]) =>
+        `<button type="button" data-act="cal-view" data-v="${v}" aria-pressed="${(week ? 'week' : 'month') === v}">${l}</button>`).join('')}</div>
+      <div class="cal-paint" role="group" aria-label="Colour days">
+        <span class="lbl">Colour days</span>
+        ${DAY_COLORS.map((c) => `<button type="button" class="dsw" data-act="cal-paint" data-c="${c}" style="--c:${PALETTE[c]}" aria-pressed="${ui.calPaint === c}" title="${COLOR_NAMES[c]}" aria-label="${COLOR_NAMES[c]}"></button>`).join('')}
+        <button type="button" class="dsw-clear" data-act="cal-paint" data-c="clear" aria-pressed="${ui.calPaint === 'clear'}" title="Remove colours">Clear</button>
+      </div>
+      ${ui.calPaint ? `<span class="cal-hint">${ui.calPaint === 'clear' ? 'Click or drag over days to remove their colour.' : 'Click or drag across days. Click a day of the same colour to remove it.'} <button type="button" data-act="cal-paint" data-c="">Done</button></span>` : ''}
+    </div>`;
+}
+
+function calMonthView(t, colors, due) {
+  const month = ui.calMonth || t.slice(0, 7);
+  const sel = calSel(month, t);
+  const days = monthDays(month);
+  const byDay = expand(calEntries(), days[0], days[days.length - 1]);
   const cells = days.map((k) => {
     const list = byDay.get(k) || [];
     const note = list.find((e) => e.kind === 'note');
     const items = list.filter((e) => e.kind !== 'note');
     const tasks = due.get(k) || [];
-    const chips = [...items.map(calChip), ...tasks.map((x) => `<span class="ce k-task">☐ ${esc(x.title)}</span>`)];
+    const chips = [...items.map(calChip), ...tasks.map(taskChip)];
     const dots = [...items.map((e) => e.kind), ...tasks.map(() => 'task')].slice(0, 5).map((kind) => `<i class="k-${kind}"></i>`).join('');
     const count = items.length + tasks.length;
-    const cls = ['cd', k.slice(0, 7) !== month && 'out', k === t && 'today', k === sel && 'sel', k < t && 'past', note && 'has-note'].filter(Boolean).join(' ');
-    return `<button type="button" class="${cls}" data-act="cal-pick" data-key="${k}" aria-label="${esc(calLongDate(k))}${count ? `, ${count} ${count === 1 ? 'entry' : 'entries'}` : ''}${note ? ', with a note' : ''}">
+    const cls = ['cd', k.slice(0, 7) !== month && 'out', k === t && 'today', k === sel && 'sel', k < t && 'past', note && 'has-note', colors[k] && 'dc'].filter(Boolean).join(' ');
+    return `<button type="button" class="${cls}" data-act="cal-pick" data-key="${k}" data-day="${k}"${tint(colors[k])} aria-label="${esc(calLongDate(k))}${count ? `, ${count} ${count === 1 ? 'entry' : 'entries'}` : ''}${note ? ', with a note' : ''}">
       <span class="cd-n">${+k.slice(8)}</span>
       ${note ? `<span class="cd-note">${esc(note.title)}</span>` : ''}
       <span class="cd-list">${chips.slice(0, 3).join('')}${chips.length > 3 ? `<span class="cd-more">+${chips.length - 3} more</span>` : ''}</span>
       <span class="cd-dots">${dots}</span>
     </button>`;
   }).join('');
-  return `<div class="cal-page">
-    ${calSetupCard()}
-    <div class="cal-main">
+  return `<div class="cal-main">
       <section class="card cal-month">
-        <header class="cal-top">
-          <h1>${monthTitle(month)}</h1>
-          <div class="cal-nav">
-            <button type="button" data-act="cal-month" data-n="-1" aria-label="Previous month">‹</button>
-            <button type="button" data-act="cal-month" data-n="0">Today</button>
-            <button type="button" data-act="cal-month" data-n="1" aria-label="Next month">›</button>
-          </div>
-          <button type="button" class="primary" data-act="cal-add" data-key="${sel}">+ Add</button>
-        </header>
+        ${calHeader(monthTitle(month), '', sel, false)}
         <div class="cal-wdays">${WEEKDAYS.map((w) => `<span>${w}</span>`).join('')}</div>
         <div class="cal-grid">${cells}</div>
-        <div class="cal-legend">${['class', 'deadline', 'exam', 'interview', 'event'].map((k) => `<span><i class="k-${k}"></i>${KIND_LABEL[k]}</span>`).join('')}<span><i class="k-task"></i>Task due</span></div>
       </section>
       ${calAgenda(sel, byDay.get(sel) || [], due.get(sel) || [])}
-    </div>
-  </div>`;
+    </div>`;
+}
+
+// The week: one tall column per day with everything written out, the day note editable in place.
+function calWeekView(t, colors, due) {
+  const mon = ui.calWeek || mondayOf(t);
+  const days = weekDays(mon);
+  const byDay = expand(calEntries(), days[0], days[6]);
+  const cols = days.map((k, i) => {
+    const list = byDay.get(k) || [];
+    const note = list.find((e) => e.kind === 'note');
+    const items = list.filter((e) => e.kind !== 'note');
+    const tasks = due.get(k) || [];
+    const cls = ['cw', k === t && 'today', k < t && 'past', colors[k] && 'dc'].filter(Boolean).join(' ');
+    const rows = items.map((e) => `<li><button type="button" class="cwe k-${e.kind}" data-act="cal-open" data-id="${esc(e.id)}" data-key="${k}">
+        <span class="cwe-time">${esc(timeRange(e) || KIND_LABEL[e.kind])}</span>
+        <span class="cwe-title">${esc(e.title)}</span>${e.place ? `<span class="cwe-place">${esc(e.place)}</span>` : ''}
+      </button></li>`);
+    const showMonth = i === 0 || k.endsWith('-01');
+    return `<section class="${cls}" data-day="${k}"${tint(colors[k])} aria-label="${esc(calLongDate(k))}">
+      <header class="cw-head">
+        <span class="cw-wd">${WD_SHORT[weekdayOf(k)]}</span>
+        <span class="cw-n">${+k.slice(8)}</span>${showMonth ? `<span class="cw-m">${MONTH_NAMES[+k.slice(5, 7) - 1].slice(0, 3)}</span>` : ''}
+        <button type="button" class="cw-add" data-act="cal-add" data-key="${k}" aria-label="Add on ${esc(calLongDate(k))}">+</button>
+      </header>
+      <textarea class="cw-note" data-cal-note="${k}" rows="1" placeholder="Note" aria-label="Note for ${esc(calLongDate(k))}">${esc(note?.title || '')}</textarea>
+      <ul class="cw-list">${[...rows, ...tasks.map((x) => taskItem(x, 'cwt'))].join('')}</ul>
+    </section>`;
+  }).join('');
+  return `<section class="card cal-month cal-weekcard">
+      ${calHeader(weekTitle(mon), `Week ${weekOf(mon)}`, days.includes(t) ? t : mon, true)}
+      <div class="cal-week">${cols}</div>
+    </section>`;
 }
 
 function calAgenda(key, list, tasks) {
-  const note = list.find((e) => e.kind === 'note');
   const items = list.filter((e) => e.kind !== 'note');
+  const note = list.find((e) => e.kind === 'note');
   const rows = items.map((e) => {
     const meta = [KIND_LABEL[e.kind], e.place, describeRepeat(e)].filter(Boolean).map(esc).join(' · ');
     return `<li><button type="button" class="ca-item k-${e.kind}" data-act="cal-open" data-id="${esc(e.id)}" data-key="${key}">
@@ -1375,17 +1449,58 @@ function calAgenda(key, list, tasks) {
       <span class="ca-main"><span class="ca-title">${esc(e.title)}</span><span class="ca-meta">${meta}</span>${e.note ? `<span class="ca-desc">${esc(e.note)}</span>` : ''}</span>
     </button></li>`;
   });
-  const due = tasks.map((x) => `<li><button type="button" class="ca-item k-task" data-act="edit-task" data-id="${esc(x.id)}">
-      <span class="ca-time">Due</span>
-      <span class="ca-main"><span class="ca-title">${esc(x.title)}</span><span class="ca-meta">Task${x.importance && !x.claudeDecides ? ` · ${esc(x.importance)}` : ''}</span></span>
-    </button></li>`);
   return `<aside class="card cal-agenda" aria-label="${esc(calLongDate(key))}">
     <div class="ca-head"><h2>${key === today() ? 'Today · ' : ''}${esc(calLongDate(key))}</h2>
       <button type="button" class="ghost" data-act="cal-add" data-key="${key}">+ Add</button></div>
     <label class="ca-note"><span class="lbl">Note for this day</span>
       <textarea data-cal-note="${key}" rows="2" placeholder="Anything to remember on this day">${esc(note?.title || '')}</textarea></label>
-    <ul class="ca-list">${[...rows, ...due].join('') || '<li class="empty">Nothing on this day.</li>'}</ul>
+    <ul class="ca-list">${[...rows, ...tasks.map((x) => taskItem(x, 'ca-task'))].join('') || '<li class="empty">Nothing on this day.</li>'}</ul>
   </aside>`;
+}
+
+// Colouring days: pick a colour in the toolbar, then click or drag across days (month cells or
+// week columns). A stroke that starts on a day already in that colour removes the colour instead.
+// The whole stroke is one change (one undo step).
+let paintStroke = null;
+function paintCell(cell) {
+  const s = paintStroke;
+  const k = cell?.dataset.day;
+  if (!s || !k || s.done.has(k)) return;
+  s.done.add(k);
+  if (s.value) s.colors[k] = s.value; else delete s.colors[k];
+  cell.classList.toggle('dc', !!s.value);
+  if (s.value) cell.style.setProperty('--dc', PALETTE[s.value]); else cell.style.removeProperty('--dc');
+}
+function endPaint() {
+  const s = paintStroke;
+  paintStroke = null;
+  if (!s) return;
+  const json = serializeDayColors(s.colors);
+  if (json === serializeDayColors(readDayColors())) return;
+  if (json.length > BOARD_MAX) { toast('Too many coloured days. Clear some old ones first.'); return render(); }
+  write('settings', { key: DAY_COLOR_KEY, value: json }, s.value ? 'Coloured days' : 'Removed day colours');
+  undo.seal();
+}
+document.addEventListener('pointerdown', (e) => {
+  if (!ui.calPaint || e.button > 0) return;
+  const cell = e.target.closest?.('.cal-page.painting [data-day]');
+  if (!cell) return;
+  e.preventDefault();
+  const colors = readDayColors();
+  const value = ui.calPaint === 'clear' || colors[cell.dataset.day] === ui.calPaint ? '' : ui.calPaint;
+  paintStroke = { value, colors, done: new Set() };
+  paintCell(cell);
+});
+document.addEventListener('pointermove', (e) => {
+  if (!paintStroke) return;
+  paintCell(document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.cal-page.painting [data-day]'));
+});
+document.addEventListener('pointerup', endPaint);
+document.addEventListener('pointercancel', endPaint);
+
+const growNote = (ta) => { ta.style.height = 'auto'; ta.style.height = `${ta.scrollHeight + 2}px`; };
+function mountCalendar() {
+  document.querySelectorAll('.cw-note').forEach(growNote);
 }
 
 // One note per day: a calendar row of kind "note" on that date. Emptying it deletes the row.
@@ -1490,7 +1605,7 @@ function saveCalEntry(form) {
   };
   write('calendar', rec, e ? 'Edited calendar entry' : 'Added calendar entry');
   ui.calKind = kind;
-  if (!e) { ui.calDay = date; ui.calMonth = date.slice(0, 7); }
+  if (!e) { ui.calDay = date; ui.calMonth = date.slice(0, 7); ui.calWeek = mondayOf(date); }
   closeEdit();
   render();
   toast(e ? 'Saved' : `Added “${rec.title.slice(0, 40)}”`, { undo: true });
@@ -1657,7 +1772,7 @@ const hasDraft = () => [...document.querySelectorAll('#view form.quick input[nam
 const editingInView = () => {
   const a = document.activeElement;
   const inForm = !!a && !!a.closest?.('#view') && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || !!a.closest('form'));
-  return inForm || hasDraft() || !!boardCtl?.busy();
+  return inForm || hasDraft() || !!boardCtl?.busy() || !!paintStroke;
 };
 let deferredRender = false;
 
@@ -1714,6 +1829,7 @@ function render({ keepDrafts = true } = {}) {
   fitHomeNote();
   layoutTagBoxes();
   mountBoardPage();
+  mountCalendar();
 }
 
 // Keeps the Home card's sentence on the lines it was written in: the font shrinks (down to 11px)
@@ -1773,11 +1889,31 @@ document.addEventListener('click', (e) => {
   if (act === 'sort') { prefs.sort = el.dataset.sort; savePrefs(); return render(); }
   if (act === 'cal-month') {
     const n = +el.dataset.n;
+    if (prefs.calView === 'week') {
+      ui.calWeek = n === 0 ? mondayOf(today()) : calAddDays(ui.calWeek || mondayOf(today()), 7 * n);
+      return render();
+    }
     const base = ui.calMonth || today().slice(0, 7);
     if (n === 0) { ui.calMonth = today().slice(0, 7); ui.calDay = today(); } else { ui.calMonth = shiftMonth(base, n); ui.calDay = ''; }
     return render();
   }
+  if (act === 'cal-view') {
+    const v = el.dataset.v === 'week' ? 'week' : 'month';
+    if (v === (prefs.calView === 'week' ? 'week' : 'month')) return;
+    const t = today();
+    if (v === 'week') ui.calWeek = mondayOf(calSel(ui.calMonth || t.slice(0, 7), t));
+    else {
+      const days = weekDays(ui.calWeek || t);
+      ui.calMonth = days[3].slice(0, 7); // the month that holds most of the week
+      ui.calDay = days.includes(t) ? t : days.includes(ui.calDay) ? ui.calDay : '';
+    }
+    prefs.calView = v;
+    savePrefs();
+    return render();
+  }
+  if (act === 'cal-paint') { const c = el.dataset.c || ''; ui.calPaint = ui.calPaint === c ? '' : c; return render(); }
   if (act === 'cal-pick') {
+    if (ui.calPaint) return;
     const k = el.dataset.key;
     ui.calDay = k;
     if (k.slice(0, 7) !== (ui.calMonth || today().slice(0, 7))) ui.calMonth = k.slice(0, 7);
@@ -1900,6 +2036,7 @@ document.addEventListener('change', (e) => {
   if (t.form && t.form.id === 'log') onLog(t.form, t.name);
   if (t.dataset && t.dataset.calNote) { saveDayNote(t.dataset.calNote, t.value); paintDayNote(t.dataset.calNote); }
   // Repeat: show the weekdays and "Until" only when they apply.
+  if (t.form?.id === 'cal-form' && t.name === 'wd') t.form.dataset.wdTouched = '1';
   if (t.form?.id === 'cal-form' && t.name === 'freq') {
     t.form.querySelectorAll('.cf-rep').forEach((n) => { n.hidden = t.value === 'none'; });
     t.form.querySelector('.cf-wd').hidden = !(t.value === 'weekly' || t.value === 'biweekly');
@@ -1914,6 +2051,7 @@ document.addEventListener('input', (e) => {
     return filterTags(field, t.value);
   }
   if (t.name === 'title' && t.form?.matches('form.quick')) t.form.classList.add('open');
+  if (t.classList?.contains('cw-note')) growNote(t);
   if (t.form && t.form.id === 'log') onLog(t.form, t.name);
 });
 
@@ -1933,6 +2071,10 @@ document.addEventListener('keydown', (e) => {
   if (t.matches?.('[data-tag-new]') && e.key === 'Enter' && t.value.trim()) {
     e.preventDefault();
     return commitTag(t.closest('[data-tagf]'));
+  }
+  if (e.key === 'Escape' && ui.calPaint && !document.querySelector('dialog[open]')) {
+    ui.calPaint = '';
+    return render();
   }
   if (e.key === 'Escape' && document.querySelector('.cal-pop:not([hidden])')) {
     e.preventDefault();
@@ -1967,6 +2109,12 @@ function boot() {
 }
 
 $('#edit')?.addEventListener('close', () => { $('#edit').innerHTML = ''; });
+
+// The header's height, for things that stick under it (the calendar's day panel).
+const topBar = $('.top');
+if (topBar && 'ResizeObserver' in window) {
+  new ResizeObserver(() => document.documentElement.style.setProperty('--top-h', `${topBar.offsetHeight}px`)).observe(topBar);
+}
 
 if (!location.hash) location.hash = '#home';
 window.addEventListener('hashchange', render);

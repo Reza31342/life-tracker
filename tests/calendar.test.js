@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   parseRepeat, formatRepeat, occursOn, expand, monthGrid, shiftMonth, weekday, describeRepeat,
   timeRange, cleanTime, monthTitle, byTime, addDays,
+  monthDays, weekDays, weekTitle, firstWords, parseDayColors, serializeDayColors,
 } from '../calendar.js';
 
 test('weekday: 2026-12-01 is a Tuesday, Monday is 1 and Sunday 7', () => {
@@ -100,4 +101,38 @@ test('readable repeat and times', () => {
   assert.equal(cleanTime('2:30 pm'), '14:30');
   assert.equal(cleanTime('25:00'), '');
   assert.equal(cleanTime('soon'), '');
+});
+
+test('monthDays: only the weeks that touch the month', () => {
+  const dec = monthDays('2026-12');
+  assert.equal(dec.length, 35); // 30 Nov .. 3 Jan
+  assert.equal(dec[0], '2026-11-30');
+  assert.equal(dec[34], '2027-01-03');
+  assert.equal(monthDays('2021-02').length, 28); // starts on a Monday, 28 days
+  assert.equal(monthDays('2026-08').length, 42); // Sat 1st, 31 days
+});
+
+test('weekDays and weekTitle', () => {
+  assert.deepEqual(weekDays('2026-12-03'), ['2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06']);
+  assert.equal(weekDays('2026-12-06')[0], '2026-11-30');
+  assert.equal(weekTitle('2026-11-30'), '30 Nov – 6 Dec 2026');
+  assert.equal(weekTitle('2026-12-07'), '7 – 13 Dec 2026');
+  assert.equal(weekTitle('2025-12-29'), '29 Dec 2025 – 4 Jan 2026');
+});
+
+test('firstWords: two words, no dangling punctuation', () => {
+  assert.equal(firstWords('Prepare a post for the audio Julia sent'), 'Prepare a');
+  assert.equal(firstWords('Apply: HU HiWi position'), 'Apply: HU');
+  assert.equal(firstWords('Calendar: fix'), 'Calendar: fix');
+  assert.equal(firstWords('Payment, rent, etc'), 'Payment, rent');
+  assert.equal(firstWords('  Gym  '), 'Gym');
+  assert.equal(firstWords(''), '');
+});
+
+test('day colours: read leniently, written sorted, empty map is empty', () => {
+  assert.deepEqual(parseDayColors('{"2026-12-03":"blue","x":"blue","2026-12-04":"neon"}'), { '2026-12-03': 'blue' });
+  assert.deepEqual(parseDayColors('not json'), {});
+  assert.deepEqual(parseDayColors('[1]'), {});
+  assert.equal(serializeDayColors({ '2026-12-05': 'green', '2026-12-01': 'pink' }), '{"2026-12-01":"pink","2026-12-05":"green"}');
+  assert.equal(serializeDayColors({}), '');
 });
