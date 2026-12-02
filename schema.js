@@ -32,6 +32,9 @@ export const TABS = {
       ['updated_by', 'updatedBy', 'text'],
       ['done_at', 'doneAt', 'text'],
       ['deleted_at', 'deletedAt', 'text'],
+      // How long it takes (an estimate or a target), in minutes. Added 2026-12-02: a sheet from
+      // before may lack the header; see `late` at the calendar tab.
+      ['time_min', 'timeMin', 'int', { late: true }],
     ],
   },
   days: {

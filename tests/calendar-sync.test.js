@@ -99,3 +99,20 @@ test('a calendar tab with a wrong column name still stops sync', async () => {
   const store = newStore();
   await assert.rejects(() => run(store, api), /column 16 should be "tags"/);
 });
+
+test('tasks: the time column is optional in older sheets and round-trips in minutes', async () => {
+  const raw = buildRaw({});
+  raw.tasks = [TABS.tasks.cols.map((c) => c[0]).slice(0, -1)]; // a sheet from before time_min
+  const { api, sheets } = fakeApi(raw);
+  const store = newStore();
+  store.enqueue('tasks', {
+    id: 't9', title: 'Write the intro', description: '', tags: ['thesis'], importance: 'High', deadline: '2026-12-04',
+    status: 'open', claudeDecides: false, sourcePick: '', createdAt: '2026-12-02T20:00:00Z', updatedAt: '2026-12-02T20:00:00Z',
+    updatedBy: 'app', doneAt: '', deletedAt: '', timeMin: 120,
+  });
+  await run(store, api);
+  assert.equal(sheets.tasks.rows()[1][14], 120, 'a number in the 15th column');
+  const store2 = newStore();
+  await run(store2, api);
+  assert.equal(store2.rows('tasks')[0].timeMin, 120);
+});

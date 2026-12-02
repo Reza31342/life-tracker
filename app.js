@@ -247,7 +247,7 @@ function taskRow(t, opts) {
   return `<li class="task${done ? ' done' : ''}${must ? ' must' : ''}${overdue ? ' overdue' : ''}">
     <input type="checkbox" data-done="${esc(t.id)}"${done ? ' checked' : ''} aria-label="Done: ${esc(t.title)}">
     <div><div class="ttl" data-act="edit-task" data-id="${esc(t.id)}">${esc(t.title)}</div>
-      <div class="tm">${done ? '' : dueChip(t.deadline)}${tags}</div></div>
+      <div class="tm">${done ? '' : dueChip(t.deadline)}${timeChip(t.timeMin)}${tags}</div></div>
     ${imp}
     <button class="ed" type="button" data-act="edit-task" data-id="${esc(t.id)}" aria-label="Edit task">${PENCIL}</button>
     <button class="x" type="button" data-del="${esc(t.id)}" aria-label="Delete task">×</button>
@@ -348,6 +348,28 @@ function importanceSelect(current = 'Medium') {
     `<option${i === current ? ' selected' : ''}>${i}</option>`).join('')}<option value="${CLAUDE}"${current === CLAUDE ? ' selected' : ''}>✨ Let Claude decide</option></select></label>`;
 }
 
+// Time a task takes (an estimate or a target): typed like 2h, 1:30, 45m or 1.5, kept in minutes.
+const fmtTime = (min) => (!min ? '' : min < 60 ? `${min}m` : `${Math.floor(min / 60)}h${min % 60 ? ` ${min % 60}m` : ''}`);
+const CLOCK = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 4.6V8l2.3 1.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+const timeChip = (min) => (min ? `<span class="tmin" title="Time it takes">${CLOCK}${fmtTime(min)}</span>` : '');
+function timeField(min = null) {
+  return `<label class="timef"><span class="lbl">Time</span><input name="time" value="${fmtTime(min)}" placeholder="e.g. 2h" autocomplete="off" spellcheck="false" aria-label="Time it takes, for example 2h or 1:30"></label>`;
+}
+// { ok: true, min } or { ok: false } when the box holds something that isn't a time.
+function formTime(form) {
+  const box = form.querySelector('input[name=time]');
+  if (!box) return { ok: true, min: null };
+  const r = parseDuration(box.value);
+  if (r.error || r.min === 0) {
+    if (r.min === 0) return { ok: true, min: null };
+    box.classList.add('bad');
+    box.focus();
+    toast('Time: write it like 2h, 1:30 or 45m');
+    return { ok: false };
+  }
+  return { ok: true, min: r.min };
+}
+
 // Tags: type a new one (Enter or comma adds it), or tap one you used before. All of them are
 // listed under the box; typing narrows the list, which helps avoid spelling variants.
 function tagField(selected = []) {
@@ -404,6 +426,7 @@ function quickForm({ open = false } = {}) {
     </div>
     <div class="q-more">
       ${dateField()}
+      ${timeField()}
       ${importanceSelect()}
       ${tagField()}
     </div>
@@ -432,6 +455,8 @@ function newTaskFrom(form) {
   const f = new FormData(form);
   const title = String(f.get('title') || '').trim();
   if (!title) return null;
+  const time = formTime(form);
+  if (!time.ok) return null;
   return {
     id: newId(),
     title: title.slice(0, 300),
@@ -439,6 +464,7 @@ function newTaskFrom(form) {
     tags: formTags(form),
     ...formImportance(form),
     deadline: formDeadline(form),
+    timeMin: time.min,
     status: 'open',
     sourcePick: '',
     createdAt: nowIso(),
@@ -824,7 +850,7 @@ function openEdit(id) {
     <div class="edit-head"><h2 id="edit-title">Edit task</h2><button type="button" class="x" data-act="edit-close" aria-label="Close">×</button></div>
     <label class="ef"><span class="lbl">Title</span><input name="title" required maxlength="300" value="${esc(t.title)}"></label>
     <label class="ef"><span class="lbl">Description</span><textarea name="description" rows="3" placeholder="Optional">${esc(t.description)}</textarea></label>
-    <div class="q-more">${dateField('deadline', 'Deadline', t.deadline)}${importanceSelect(imp)}${tagField(t.tags || [])}</div>
+    <div class="q-more">${dateField('deadline', 'Deadline', t.deadline)}${timeField(t.timeMin)}${importanceSelect(imp)}${tagField(t.tags || [])}</div>
     <label class="ef done-check"><input type="checkbox" name="done"${t.status === 'done' ? ' checked' : ''}> Done</label>
     <div class="edit-foot">
       <button type="button" class="ghost danger" data-act="edit-delete">Delete</button>
@@ -848,7 +874,7 @@ function openNewTask(tag = '', { cal = false, deadline = '', title = '', tags = 
     ${cal ? calTypeSwitch('task') : ''}
     <label class="ef"><span class="lbl">Title</span><input name="title" required maxlength="300" value="${esc(title)}" placeholder="${cal ? 'e.g. Optics exam, Interview at Charité, Submit the report' : 'New task…'}"></label>
     <label class="ef"><span class="lbl">Description</span><textarea name="description" rows="2" placeholder="Optional"></textarea></label>
-    <div class="q-more">${dateField('deadline', 'Deadline', deadline)}${importanceSelect()}${tagField(tags || (tag ? [tag] : []))}</div>
+    <div class="q-more">${dateField('deadline', 'Deadline', deadline)}${timeField()}${importanceSelect()}${tagField(tags || (tag ? [tag] : []))}</div>
     <div class="edit-foot">
       <span class="grow"></span>
       <button type="button" class="ghost" data-act="edit-close">Cancel</button>
@@ -881,9 +907,12 @@ function saveEdit(form) {
   const f = new FormData(form);
   const title = String(f.get('title') || '').trim();
   if (!title) return;
+  const time = formTime(form);
+  if (!time.ok) return;
   const done = f.get('done') === 'on';
   write('tasks', {
     ...t,
+    timeMin: time.min,
     title: title.slice(0, 300),
     description: String(f.get('description') || '').trim(),
     deadline: formDeadline(form),
@@ -892,6 +921,7 @@ function saveEdit(form) {
     status: done ? 'done' : 'open',
     doneAt: done ? (t.doneAt || nowIso()) : '',
   }, 'Edited task');
+  undo.seal(); // each save from the pop-up is its own undo step
   closeEdit();
   render();
   toast('Task saved', { undo: true });
@@ -1348,7 +1378,7 @@ function calChip(e) {
 // The month grid shows the first two words of each title; the day panel and the week show all of it.
 const taskChip = (x) => `<span class="ce k-task" title="${esc(x.title)}"><b class="ce-box"></b>${esc(firstWords(x.title))}</span>`;
 const taskItem = (x, cls) => {
-  const meta = ['Task', x.importance && !x.claudeDecides ? x.importance : '', tagText(x.tags)].filter(Boolean).map(esc).join(' · ');
+  const meta = ['Task', fmtTime(x.timeMin), x.importance && !x.claudeDecides ? x.importance : '', tagText(x.tags)].filter(Boolean).map(esc).join(' · ');
   return `<li class="${cls}"><input type="checkbox" data-done="${esc(x.id)}" aria-label="Done: ${esc(x.title)}">
     <button type="button" data-act="edit-task" data-id="${esc(x.id)}"><span class="t-title">${esc(x.title)}</span><span class="t-meta">${meta}</span></button></li>`;
 };
@@ -1654,6 +1684,7 @@ function saveCalEntry(form) {
     deletedAt: '',
   };
   write('calendar', rec, e ? 'Edited calendar entry' : 'Added calendar entry');
+  undo.seal();
   if (!e) { prefs.calType = 'event'; savePrefs(); ui.calDay = date; ui.calMonth = date.slice(0, 7); ui.calWeek = mondayOf(date); }
   closeEdit();
   render();
@@ -1683,7 +1714,7 @@ function boardItemHtml(it, tasks = taskMap()) {
       ${bar([['edit', it.note ? 'Edit note' : 'Note', 'Write a note on this card'], ['open', 'Open', 'Open the task'], ['delete', 'Remove', 'Take it off the board (the task stays)']])}
       <input type="checkbox" data-done="${esc(t.id)}"${done ? ' checked' : ''} aria-label="Done: ${esc(t.title)}">
       <div class="bi-body"><div class="bi-title">${esc(t.title)}</div>
-        <div class="bi-meta">${done ? '' : dueChip(t.deadline)}${imp ? `<span class="bi-imp">${esc(imp)}</span>` : ''}</div>
+        <div class="bi-meta">${done ? '' : dueChip(t.deadline)}${timeChip(t.timeMin)}${imp ? `<span class="bi-imp">${esc(imp)}</span>` : ''}</div>
         ${it.note ? `<div class="bi-note">${esc(it.note)}</div>` : ''}</div>
       ${handle}
     </div>`;
@@ -1832,6 +1863,7 @@ function saveDrafts() {
     title: f.querySelector('input[name=title]')?.value || '',
     date: f.querySelector('[data-datef] input[type=hidden]')?.value || '',
     imp: f.querySelector('select[name=importance]')?.value || '',
+    time: f.querySelector('input[name=time]')?.value || '',
     tags: [...f.querySelectorAll('.tchip[aria-pressed=true]')].map((b) => b.dataset.tag),
     newTag: f.querySelector('[data-tag-new]')?.value || '',
   }));
@@ -1840,12 +1872,13 @@ function saveDrafts() {
 function restoreDrafts(drafts) {
   document.querySelectorAll('#view form.quick[data-form=quick]').forEach((f, i) => {
     const d = drafts[i];
-    if (!d || !(d.title || d.date || d.tags.length || d.newTag)) return;
+    if (!d || !(d.title || d.date || d.time || d.tags.length || d.newTag)) return;
     if (d.open) f.classList.add('open');
     f.querySelector('input[name=title]').value = d.title;
     const field = f.querySelector('[data-datef]');
     if (field && d.date) setDate(field, d.date);
     if (d.imp) f.querySelector('select[name=importance]').value = d.imp;
+    if (d.time && f.querySelector('input[name=time]')) f.querySelector('input[name=time]').value = d.time;
     const tf = f.querySelector('[data-tagf]');
     if (tf) {
       tf.querySelector('[data-tag-new]').value = d.newTag;
@@ -2095,6 +2128,12 @@ document.addEventListener('change', (e) => {
     return;
   }
   if (t.form && t.form.id === 'log') onLog(t.form, t.name);
+  // The time box is shown back the way the app writes it ("90m" becomes "1h 30m").
+  if (t.name === 'time' && t.form?.matches('form.quick')) {
+    const r = parseDuration(t.value);
+    t.classList.toggle('bad', !!r.error);
+    if (!r.error) t.value = fmtTime(r.min);
+  }
   if (t.dataset && t.dataset.calNote) { saveDayNote(t.dataset.calNote, t.value); paintDayNote(t.dataset.calNote); }
   // Repeat: show the weekdays and "Until" only when they apply.
   if (t.form?.id === 'cal-form' && t.name === 'wd') t.form.dataset.wdTouched = '1';
