@@ -13,7 +13,7 @@ import {
   parseBoard, serializeBoard, parseInk, serializeInk, mountBoard,
 } from './board.js';
 import {
-  KINDS as CAL_KINDS, KIND_LABEL, WEEKDAYS, parseRepeat, formatRepeat, expand, monthTitle,
+  WEEKDAYS, WEEKDAY_NAMES, NTH, parseRepeat, formatRepeat, expand, monthTitle,
   describeRepeat, timeRange, cleanTime, weekday as calWeekday, skipList,
   addDays as calAddDays, mondayOf, monthDays, weekDays, weekTitle, firstWords,
   DAY_COLORS, parseDayColors, serializeDayColors,
@@ -220,6 +220,7 @@ function sortControl() {
 function knownTags() {
   const count = new Map();
   for (const t of liveTasks()) for (const g of t.tags || []) count.set(g, (count.get(g) || 0) + 1);
+  for (const e of store.rows('calendar')) if (!e.deletedAt) for (const g of e.tags || []) count.set(g, (count.get(g) || 0) + 1);
   return [...count.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([g]) => g);
 }
 
@@ -281,11 +282,8 @@ function setDate(field, key) {
   field.querySelector('.date-val').textContent = v ? dateLabel(v) : (field.dataset.empty || 'No deadline');
   field.querySelector('.date-btn').classList.toggle('empty', !v);
   field.querySelector('.date-clear').hidden = !v || field.dataset.required !== undefined;
-  // A calendar entry repeats on the weekday of its date until you pick weekdays yourself.
   const form = field.closest('#cal-form');
-  if (v && form && field.querySelector('input[name=date]') && !form.dataset.wdTouched) {
-    form.querySelectorAll('.cf-wd input').forEach((b) => { b.checked = +b.value === calWeekday(v); });
-  }
+  if (v && form && field.querySelector('input[name=date]')) followFromDate(form, v);
   closeCal(field);
 }
 
@@ -703,7 +701,7 @@ function openPhoto() {
   dlg.innerHTML = `<button type="button" class="photo-x" data-act="photo-close" aria-label="Close">×</button>
     <img src="${esc(img)}" alt="">
     ${text ? `<p>${esc(text)}</p>` : ''}`;
-  dlg.showModal();
+  if (!dlg.open) dlg.showModal();
 }
 function closePhoto() {
   const dlg = $('#photo');
@@ -835,26 +833,29 @@ function openEdit(id) {
       <button type="submit" class="primary">Save</button>
     </div>
   </form>`;
-  dlg.showModal();
+  if (!dlg.open) dlg.showModal();
   if (window.matchMedia?.('(min-width: 901px)').matches) dlg.querySelector('input[name=title]').focus();
 }
 
-function openNewTask(tag = '') {
+// From the calendar (cal: true) the pop-up starts with a Task / Recurring event switch and the
+// deadline set to the day it was opened from.
+function openNewTask(tag = '', { cal = false, deadline = '', title = '', tags = null } = {}) {
   const dlg = $('#edit');
   if (!dlg) return;
   const where = tag ? ` in #${esc(tag)}` : '';
-  dlg.innerHTML = `<form id="edit-form" class="quick open always edit-form" data-new="1" autocomplete="off">
+  dlg.innerHTML = `<form id="edit-form" class="quick open always edit-form" data-new="1"${cal ? ' data-cal="1"' : ''} autocomplete="off">
     <div class="edit-head"><h2 id="edit-title">New task${where}</h2><button type="button" class="x" data-act="edit-close" aria-label="Close">×</button></div>
-    <label class="ef"><span class="lbl">Title</span><input name="title" required maxlength="300" placeholder="New task…"></label>
+    ${cal ? calTypeSwitch('task') : ''}
+    <label class="ef"><span class="lbl">Title</span><input name="title" required maxlength="300" value="${esc(title)}" placeholder="${cal ? 'e.g. Optics exam, Interview at Charité, Submit the report' : 'New task…'}"></label>
     <label class="ef"><span class="lbl">Description</span><textarea name="description" rows="2" placeholder="Optional"></textarea></label>
-    <div class="q-more">${dateField()}${importanceSelect()}${tagField(tag ? [tag] : [])}</div>
+    <div class="q-more">${dateField('deadline', 'Deadline', deadline)}${importanceSelect()}${tagField(tags || (tag ? [tag] : []))}</div>
     <div class="edit-foot">
       <span class="grow"></span>
       <button type="button" class="ghost" data-act="edit-close">Cancel</button>
       <button type="submit" class="primary">Add</button>
     </div>
   </form>`;
-  dlg.showModal();
+  if (!dlg.open) dlg.showModal();
   dlg.querySelector('input[name=title]').focus();
 }
 
@@ -862,6 +863,8 @@ function addFromDialog(form) {
   const rec = newTaskFrom(form);
   if (!rec) return;
   write('tasks', rec, 'Added task');
+  if (form.dataset.cal && rec.deadline) { ui.calDay = rec.deadline; ui.calMonth = rec.deadline.slice(0, 7); ui.calWeek = mondayOf(rec.deadline); }
+  if (form.dataset.cal) { prefs.calType = 'task'; savePrefs(); }
   closeEdit();
   render();
   toast(`Added “${rec.title.slice(0, 40)}”`, { undo: true });
@@ -1333,14 +1336,22 @@ function dueByDay() {
   return due;
 }
 
+// A recurring event takes the colour of its first tag (the same colours as the task boxes).
+const evColor = (e) => (e.tags?.length ? `hsl(${tagHue(e.tags[0])} 55% 50%)` : 'hsl(222 42% 55%)');
+const evStyle = (e) => ` style="--k:${evColor(e)}"`;
+const tagText = (tags) => (tags || []).map((g) => `#${g}`).join(' ');
+
 function calChip(e) {
   const t = timeRange(e);
-  return `<span class="ce k-${e.kind}" title="${esc(e.title)}">${t ? `<i>${esc(t.split('–')[0])}</i>` : ''}${esc(firstWords(e.title))}</span>`;
+  return `<span class="ce ev"${evStyle(e)} title="${esc(e.title)}">${t ? `<i>${esc(t.split('–')[0])}</i>` : ''}${esc(firstWords(e.title))}</span>`;
 }
 // The month grid shows the first two words of each title; the day panel and the week show all of it.
 const taskChip = (x) => `<span class="ce k-task" title="${esc(x.title)}"><b class="ce-box"></b>${esc(firstWords(x.title))}</span>`;
-const taskItem = (x, cls) => `<li class="${cls}"><input type="checkbox" data-done="${esc(x.id)}" aria-label="Done: ${esc(x.title)}">
-    <button type="button" data-act="edit-task" data-id="${esc(x.id)}"><span class="t-title">${esc(x.title)}</span><span class="t-meta">Task due${x.importance && !x.claudeDecides ? ` · ${esc(x.importance)}` : ''}</span></button></li>`;
+const taskItem = (x, cls) => {
+  const meta = ['Task', x.importance && !x.claudeDecides ? x.importance : '', tagText(x.tags)].filter(Boolean).map(esc).join(' · ');
+  return `<li class="${cls}"><input type="checkbox" data-done="${esc(x.id)}" aria-label="Done: ${esc(x.title)}">
+    <button type="button" data-act="edit-task" data-id="${esc(x.id)}"><span class="t-title">${esc(x.title)}</span><span class="t-meta">${meta}</span></button></li>`;
+};
 
 function viewCalendar() {
   const t = today();
@@ -1387,7 +1398,7 @@ function calMonthView(t, colors, due) {
     const items = list.filter((e) => e.kind !== 'note');
     const tasks = due.get(k) || [];
     const chips = [...items.map(calChip), ...tasks.map(taskChip)];
-    const dots = [...items.map((e) => e.kind), ...tasks.map(() => 'task')].slice(0, 5).map((kind) => `<i class="k-${kind}"></i>`).join('');
+    const dots = [...items.map((e) => `<i${evStyle(e)}></i>`), ...tasks.map(() => '<i class="k-task"></i>')].slice(0, 5).join('');
     const count = items.length + tasks.length;
     const cls = ['cd', k.slice(0, 7) !== month && 'out', k === t && 'today', k === sel && 'sel', k < t && 'past', note && 'has-note', colors[k] && 'dc'].filter(Boolean).join(' ');
     return `<button type="button" class="${cls}" data-act="cal-pick" data-key="${k}" data-day="${k}"${tint(colors[k])} aria-label="${esc(calLongDate(k))}${count ? `, ${count} ${count === 1 ? 'entry' : 'entries'}` : ''}${note ? ', with a note' : ''}">
@@ -1418,9 +1429,9 @@ function calWeekView(t, colors, due) {
     const items = list.filter((e) => e.kind !== 'note');
     const tasks = due.get(k) || [];
     const cls = ['cw', k === t && 'today', k < t && 'past', colors[k] && 'dc'].filter(Boolean).join(' ');
-    const rows = items.map((e) => `<li><button type="button" class="cwe k-${e.kind}" data-act="cal-open" data-id="${esc(e.id)}" data-key="${k}">
-        <span class="cwe-time">${esc(timeRange(e) || KIND_LABEL[e.kind])}</span>
-        <span class="cwe-title">${esc(e.title)}</span>${e.place ? `<span class="cwe-place">${esc(e.place)}</span>` : ''}
+    const rows = items.map((e) => `<li><button type="button" class="cwe"${evStyle(e)} data-act="cal-open" data-id="${esc(e.id)}" data-key="${k}">
+        <span class="cwe-time">${esc(timeRange(e) || 'All day')}</span>
+        <span class="cwe-title">${esc(e.title)}</span>${e.place ? `<span class="cwe-place">${esc(e.place)}</span>` : ''}${e.tags?.length ? `<span class="cwe-place">${esc(tagText(e.tags))}</span>` : ''}
       </button></li>`);
     const showMonth = i === 0 || k.endsWith('-01');
     return `<section class="${cls}" data-day="${k}"${tint(colors[k])} aria-label="${esc(calLongDate(k))}">
@@ -1443,8 +1454,8 @@ function calAgenda(key, list, tasks) {
   const items = list.filter((e) => e.kind !== 'note');
   const note = list.find((e) => e.kind === 'note');
   const rows = items.map((e) => {
-    const meta = [KIND_LABEL[e.kind], e.place, describeRepeat(e)].filter(Boolean).map(esc).join(' · ');
-    return `<li><button type="button" class="ca-item k-${e.kind}" data-act="cal-open" data-id="${esc(e.id)}" data-key="${key}">
+    const meta = [describeRepeat(e), e.place, tagText(e.tags)].filter(Boolean).map(esc).join(' · ');
+    return `<li><button type="button" class="ca-item"${evStyle(e)} data-act="cal-open" data-id="${esc(e.id)}" data-key="${key}">
       <span class="ca-time">${esc(timeRange(e) || 'All day')}</span>
       <span class="ca-main"><span class="ca-title">${esc(e.title)}</span><span class="ca-meta">${meta}</span>${e.note ? `<span class="ca-desc">${esc(e.note)}</span>` : ''}</span>
     </button></li>`;
@@ -1533,79 +1544,117 @@ function paintDayNote(key) {
   } else n?.remove();
 }
 
-const REPEATS = [['none', "Doesn't repeat"], ['daily', 'Every day'], ['weekly', 'Every week'], ['biweekly', 'Every 2 weeks'], ['monthly', 'Every month']];
+const REPEATS = [['daily', 'Every day'], ['weekly', 'Every week'], ['biweekly', 'Every 2 weeks'], ['monthly', 'Every month']];
 
-// The pop-up for adding or changing an entry. `day` is the day it was opened from (for "Skip").
-function openCalEntry(id, { date, day } = {}) {
+const calTypeSwitch = (cur) => `<div class="seg-tabs cf-type" role="group" aria-label="What to add">${[['task', 'Task'], ['event', 'Recurring event']].map(([v, l]) =>
+  `<button type="button" data-act="cal-type" data-v="${v}" aria-pressed="${cur === v}">${l}</button>`).join('')}</div>`;
+
+// "+ Add" on the calendar: a task due that day, or a recurring event, whichever was used last.
+function openCalAdd(date) {
+  if (prefs.calType === 'event') openCalEntry('', { date });
+  else openNewTask('', { cal: true, deadline: date });
+}
+
+// The pop-up for adding or changing a recurring event. `day` is the day it was opened from (for "Skip").
+function openCalEntry(id, { date, day, title = '', tags = null } = {}) {
   const dlg = $('#edit');
   if (!dlg) return;
   const e = id ? calEntries().find((x) => x.id === id) : null;
   const d = e?.date || date || today();
-  const kind = e?.kind && e.kind !== 'note' ? e.kind : (ui.calKind || 'class');
   const r = parseRepeat(e?.repeat);
-  const freq = e ? r.freq : 'none';
+  const freq = e ? r.freq : 'weekly';
   const days = r.days.length ? r.days : [calWeekday(d)];
-  const recurring = e && freq !== 'none';
+  const dom = +d.slice(8);
+  const nth = r.nth || (dom > 28 ? -1 : Math.ceil(dom / 7));
+  const wday = r.wday || calWeekday(d);
+  const once = e && freq === 'none'; // an entry from the first version of the calendar
+  const opts = [...(once ? [['none', "Doesn't repeat"]] : []), ...REPEATS];
   dlg.innerHTML = `<form id="cal-form" class="quick open always edit-form cal-form" data-id="${esc(e?.id || '')}" data-day="${esc(day || '')}" autocomplete="off">
-    <div class="edit-head"><h2 id="edit-title" tabindex="-1">${e ? 'Edit entry' : 'New entry'}</h2><button type="button" class="x" data-act="edit-close" aria-label="Close">×</button></div>
-    <div class="cf-kinds" role="radiogroup" aria-label="Kind">${CAL_KINDS.filter((k) => k !== 'note').map((k) => `<label class="cf-kind k-${k}"><input type="radio" name="kind" value="${k}"${k === kind ? ' checked' : ''}><span>${KIND_LABEL[k]}</span></label>`).join('')}</div>
-    <label class="ef"><span class="lbl">Title</span><input name="title" required maxlength="200" value="${esc(e?.title || '')}" placeholder="e.g. Biophysics lecture, Optics exam, Interview at Charité"></label>
+    <div class="edit-head"><h2 id="edit-title" tabindex="-1">${e ? 'Edit recurring event' : 'New recurring event'}</h2><button type="button" class="x" data-act="edit-close" aria-label="Close">×</button></div>
+    ${e ? '' : calTypeSwitch('event')}
+    <label class="ef"><span class="lbl">Name</span><input name="title" required maxlength="200" value="${esc(e?.title || title)}" placeholder="e.g. Biophysics lecture, Lab meeting"></label>
+    ${tagField(e?.tags || tags || [])}
     <div class="cf-row">
-      ${dateField('date', 'Date', d, { required: true })}
+      ${dateField('date', 'From', d, { required: true })}
+      ${dateField('until', 'Until', e?.until || '', { empty: 'No end' })}
+    </div>
+    <div class="cf-row">
       <label class="ef cf-time"><span class="lbl">Start</span><input name="start" type="time" value="${esc(e?.start || '')}"></label>
       <label class="ef cf-time"><span class="lbl">End</span><input name="end" type="time" value="${esc(e?.end || '')}"></label>
-    </div>
-    <div class="cf-row">
-      <label class="ef cf-freq"><span class="lbl">Repeat</span><select name="freq">${REPEATS.map(([v, l]) => `<option value="${v}"${v === freq ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
-      <div class="cf-rep"${freq === 'none' ? ' hidden' : ''}>${dateField('until', 'Until', e?.until || '', { empty: 'No end' })}</div>
+      <label class="ef cf-freq"><span class="lbl">Repeat</span><select name="freq">${opts.map(([v, l]) => `<option value="${v}"${v === freq ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
     </div>
     <div class="cf-wd"${freq === 'weekly' || freq === 'biweekly' ? '' : ' hidden'} role="group" aria-label="On these days">${WEEKDAYS.map((w, i) => `<label><input type="checkbox" name="wd" value="${i + 1}"${days.includes(i + 1) ? ' checked' : ''}><span>${w}</span></label>`).join('')}</div>
+    <div class="cf-month"${freq === 'monthly' ? '' : ' hidden'} role="radiogroup" aria-label="Which day of the month">
+      <label class="cf-opt"><input type="radio" name="mmode" value="day"${r.nth ? '' : ' checked'}><span>On day</span>
+        <input type="number" name="mday" min="1" max="31" value="${r.mday || dom}" aria-label="Day of the month"></label>
+      <label class="cf-opt"><input type="radio" name="mmode" value="nth"${r.nth ? ' checked' : ''}><span>On the</span>
+        <select name="mnth" aria-label="Which one">${NTH.map(([n, l]) => `<option value="${n}"${n === nth ? ' selected' : ''}>${l}</option>`).join('')}</select>
+        <select name="mwd" aria-label="Weekday">${WEEKDAY_NAMES.map((w, i) => `<option value="${i + 1}"${i + 1 === wday ? ' selected' : ''}>${w}</option>`).join('')}</select></label>
+    </div>
     <label class="ef"><span class="lbl">Place</span><input name="place" maxlength="200" value="${esc(e?.place || '')}" placeholder="Optional, e.g. Room 1.201 or Zoom"></label>
-    <label class="ef"><span class="lbl">Note</span><textarea name="note" rows="2" placeholder="Optional">${esc(e?.note || '')}</textarea></label>
     <div class="edit-foot">
-      ${e ? `<button type="button" class="ghost danger" data-act="cal-delete">${recurring ? 'Delete all' : 'Delete'}</button>` : ''}
-      ${recurring && day ? `<button type="button" class="ghost" data-act="cal-skip">Skip ${esc(calLongDate(day))}</button>` : ''}
+      ${e ? `<button type="button" class="ghost danger" data-act="cal-delete">${once ? 'Delete' : 'Delete all'}</button>` : ''}
+      ${e && !once && day ? `<button type="button" class="ghost" data-act="cal-skip">Skip ${esc(calLongDate(day))}</button>` : ''}
       <span class="grow"></span>
       <button type="button" class="ghost" data-act="edit-close">Cancel</button>
       <button type="submit" class="primary">${e ? 'Save' : 'Add'}</button>
     </div>
   </form>`;
-  dlg.showModal();
-  // New: straight to the title. Existing: the heading, so no field or keyboard pops up by itself.
+  if (!dlg.open) dlg.showModal();
+  // New: straight to the name. Existing: the heading, so no field or keyboard pops up by itself.
   dlg.querySelector(e ? '#edit-title' : 'input[name=title]').focus();
+}
+
+// Picking a From date moves the weekday and the day of the month with it, until you set them yourself.
+function followFromDate(form, key) {
+  if (!form.dataset.wdTouched) form.querySelectorAll('.cf-wd input').forEach((b) => { b.checked = +b.value === calWeekday(key); });
+  if (!form.dataset.mTouched) {
+    const dom = +key.slice(8);
+    form.querySelector('input[name=mday]').value = dom;
+    form.querySelector('select[name=mnth]').value = String(dom > 28 ? -1 : Math.ceil(dom / 7));
+    form.querySelector('select[name=mwd]').value = String(calWeekday(key));
+  }
 }
 
 function saveCalEntry(form) {
   const f = new FormData(form);
   const title = String(f.get('title') || '').trim();
-  const date = String(f.get('date') || '');
+  let date = String(f.get('date') || '');
   if (!title || !isDateKey(date)) return;
   const e = form.dataset.id ? calEntries().find((x) => x.id === form.dataset.id) : null;
-  const freq = String(f.get('freq') || 'none');
+  const freq = String(f.get('freq') || 'weekly');
   const wd = f.getAll('wd').map(Number).filter((n) => n >= 1 && n <= 7);
-  const kind = CAL_KINDS.includes(String(f.get('kind'))) ? String(f.get('kind')) : 'event';
+  const weekly = freq === 'weekly' || freq === 'biweekly';
+  let monthly = {};
+  if (freq === 'monthly') {
+    const nth = +f.get('mnth');
+    const wday = +f.get('mwd');
+    if (f.get('mmode') === 'nth' && NTH.some(([n]) => n === nth) && wday >= 1 && wday <= 7) monthly = { nth, wday };
+    else monthly = { mday: Math.min(31, Math.max(1, Math.round(+f.get('mday')) || +date.slice(8))) };
+  }
   let start = cleanTime(f.get('start'));
   let end = cleanTime(f.get('end'));
   if (start && end && end < start) [start, end] = [end, start];
-  const weekly = freq === 'weekly' || freq === 'biweekly';
+  let until = freq !== 'none' && isDateKey(String(f.get('until') || '')) ? String(f.get('until')) : '';
+  if (until && until < date) [date, until] = [until, date];
   const rec = {
     id: e?.id || newId(),
-    kind,
+    kind: 'event',
     title: title.slice(0, 200),
     date,
     start,
     end: start ? end : '',
-    repeat: formatRepeat({ freq, days: weekly ? (wd.length ? wd : [calWeekday(date)]) : [] }),
-    until: freq !== 'none' && isDateKey(String(f.get('until') || '')) ? String(f.get('until')) : '',
+    repeat: formatRepeat({ freq, days: weekly ? (wd.length ? wd : [calWeekday(date)]) : [], ...monthly }),
+    until,
     skip: freq === 'none' ? '' : (e?.skip || ''),
     place: String(f.get('place') || '').trim().slice(0, 200),
-    note: String(f.get('note') || '').trim().slice(0, 2000),
+    note: e?.note || '',
+    tags: formTags(form),
     createdAt: e?.createdAt || nowIso(),
     deletedAt: '',
   };
   write('calendar', rec, e ? 'Edited calendar entry' : 'Added calendar entry');
-  ui.calKind = kind;
-  if (!e) { ui.calDay = date; ui.calMonth = date.slice(0, 7); ui.calWeek = mondayOf(date); }
+  if (!e) { prefs.calType = 'event'; savePrefs(); ui.calDay = date; ui.calMonth = date.slice(0, 7); ui.calWeek = mondayOf(date); }
   closeEdit();
   render();
   toast(e ? 'Saved' : `Added “${rec.title.slice(0, 40)}”`, { undo: true });
@@ -1921,7 +1970,19 @@ document.addEventListener('click', (e) => {
     if (window.matchMedia('(max-width: 900px)').matches) $('.cal-agenda')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     return;
   }
-  if (act === 'cal-add') return openCalEntry('', { date: el.dataset.key });
+  if (act === 'cal-add') return openCalAdd(el.dataset.key);
+  if (act === 'cal-type') {
+    const form = el.closest('form');
+    const v = el.dataset.v === 'event' ? 'event' : 'task';
+    if (!form || (form.id === 'cal-form') === (v === 'event')) return;
+    const carry = {
+      title: form.querySelector('input[name=title]')?.value || '',
+      tags: formTags(form),
+    };
+    const date = form.querySelector('input[name=deadline]')?.value || form.querySelector('input[name=date]')?.value || '';
+    if (v === 'event') return openCalEntry('', { date: date || today(), ...carry });
+    return openNewTask('', { cal: true, deadline: date, ...carry });
+  }
   if (act === 'cal-open') return openCalEntry(el.dataset.id, { day: el.dataset.key });
   if (act === 'cal-delete' || act === 'cal-skip') {
     const form = el.closest('form');
@@ -2038,8 +2099,12 @@ document.addEventListener('change', (e) => {
   // Repeat: show the weekdays and "Until" only when they apply.
   if (t.form?.id === 'cal-form' && t.name === 'wd') t.form.dataset.wdTouched = '1';
   if (t.form?.id === 'cal-form' && t.name === 'freq') {
-    t.form.querySelectorAll('.cf-rep').forEach((n) => { n.hidden = t.value === 'none'; });
     t.form.querySelector('.cf-wd').hidden = !(t.value === 'weekly' || t.value === 'biweekly');
+    t.form.querySelector('.cf-month').hidden = t.value !== 'monthly';
+  }
+  if (t.form?.id === 'cal-form' && ['mmode', 'mday', 'mnth', 'mwd'].includes(t.name)) {
+    t.form.dataset.mTouched = '1';
+    if (t.name !== 'mmode') t.form.querySelector(`input[name=mmode][value=${t.name === 'mday' ? 'day' : 'nth'}]`).checked = true;
   }
 });
 

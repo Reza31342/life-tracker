@@ -77,3 +77,25 @@ test('the script refuses tabs starting with "_" and bad column names, and report
   assert.equal(noHead.tabs.later, undefined, 'a missing tab without column names is just left out');
   assert.equal(sheets.later, undefined);
 });
+
+test('a calendar tab made before the tags column still syncs; tags go under the empty header', async () => {
+  const raw = buildRaw({});
+  raw.calendar = [header.slice(0, -1)]; // the first version of the tab: no "tags" header
+  const { api, sheets } = fakeApi(raw);
+  const store = newStore();
+  store.enqueue('calendar', entry({ kind: 'event', tags: ['uni', 'biophysics'] }));
+  const res = await run(store, api);
+  assert.equal(res.pushed, 1);
+  assert.equal(sheets.calendar.rows()[1][15], 'uni, biophysics');
+  const store2 = newStore();
+  await run(store2, api);
+  assert.deepEqual(store2.rows('calendar')[0].tags, ['uni', 'biophysics'], 'read back');
+});
+
+test('a calendar tab with a wrong column name still stops sync', async () => {
+  const raw = buildRaw({});
+  raw.calendar = [[...header.slice(0, -1), 'labels']];
+  const { api } = fakeApi(raw);
+  const store = newStore();
+  await assert.rejects(() => run(store, api), /column 16 should be "tags"/);
+});

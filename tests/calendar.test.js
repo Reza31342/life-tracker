@@ -15,9 +15,10 @@ test('weekday: 2026-12-01 is a Tuesday, Monday is 1 and Sunday 7', () => {
 });
 
 test('repeat rules read and write back', () => {
-  assert.deepEqual(parseRepeat('weekly:3,1,3'), { freq: 'weekly', days: [1, 3] });
-  assert.deepEqual(parseRepeat(''), { freq: 'none', days: [] });
-  assert.deepEqual(parseRepeat('every tuesday'), { freq: 'none', days: [] });
+  const pr = (x) => { const r = parseRepeat(x); return { freq: r.freq, days: r.days }; };
+  assert.deepEqual(pr('weekly:3,1,3'), { freq: 'weekly', days: [1, 3] });
+  assert.deepEqual(pr(''), { freq: 'none', days: [] });
+  assert.deepEqual(pr('every tuesday'), { freq: 'none', days: [] });
   assert.equal(formatRepeat({ freq: 'biweekly', days: [4, 2] }), 'biweekly:2,4');
   assert.equal(formatRepeat({ freq: 'none' }), '');
 });
@@ -135,4 +136,29 @@ test('day colours: read leniently, written sorted, empty map is empty', () => {
   assert.deepEqual(parseDayColors('[1]'), {});
   assert.equal(serializeDayColors({ '2026-12-05': 'green', '2026-12-01': 'pink' }), '{"2026-12-01":"pink","2026-12-05":"green"}');
   assert.equal(serializeDayColors({}), '');
+});
+
+test('monthly on a fixed day and on the nth weekday', () => {
+  assert.deepEqual(parseRepeat('monthly:15'), { freq: 'monthly', days: [], mday: 15, nth: 0, wday: 0 });
+  assert.deepEqual(parseRepeat('monthly:1fri'), { freq: 'monthly', days: [], mday: 0, nth: 1, wday: 5 });
+  assert.deepEqual(parseRepeat('monthly:lastfri'), { freq: 'monthly', days: [], mday: 0, nth: -1, wday: 5 });
+  assert.equal(parseRepeat('monthly:32').freq, 'none');
+  assert.equal(parseRepeat('monthly:5fri').freq, 'none');
+  assert.equal(formatRepeat({ freq: 'monthly', mday: 15 }), 'monthly:15');
+  assert.equal(formatRepeat({ freq: 'monthly', nth: 3, wday: 2 }), 'monthly:3tue');
+  assert.equal(formatRepeat({ freq: 'monthly', nth: -1, wday: 5 }), 'monthly:lastfri');
+  const fifteenth = { kind: 'event', title: 'Rent', date: '2026-11-01', repeat: 'monthly:15' };
+  assert.ok(occursOn(fifteenth, '2026-12-15') && occursOn(fifteenth, '2027-02-15'));
+  assert.ok(!occursOn(fifteenth, '2026-12-14'));
+  const firstFri = { kind: 'event', title: 'Lab meeting', date: '2026-11-01', repeat: 'monthly:1fri', until: '2027-02-28' };
+  assert.ok(occursOn(firstFri, '2026-12-04')); // 4 Dec 2026 is the first Friday
+  assert.ok(!occursOn(firstFri, '2026-12-11'));
+  assert.ok(occursOn(firstFri, '2027-01-01'));
+  assert.ok(!occursOn(firstFri, '2027-03-05')); // after until
+  const lastFri = { kind: 'event', title: 'Seminar', date: '2026-11-01', repeat: 'monthly:lastfri' };
+  assert.ok(occursOn(lastFri, '2026-12-25') && occursOn(lastFri, '2027-01-29'));
+  assert.ok(!occursOn(lastFri, '2026-12-18'));
+  assert.equal(describeRepeat(firstFri), 'Every month on the first Friday until 28 Feb');
+  assert.equal(describeRepeat(fifteenth), 'Every month on the 15th');
+  assert.equal(describeRepeat(lastFri), 'Every month on the last Friday');
 });

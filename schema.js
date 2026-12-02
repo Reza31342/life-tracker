@@ -91,9 +91,11 @@ export const TABS = {
       ['updated_at', 'updatedAt', 'text'],
     ],
   },
-  // Classes, deadlines, exams, interviews, events and day notes (see calendar.js).
+  // Recurring events (classes, lectures, ...) and day notes (see calendar.js).
   // Optional: a sheet script from before 2026-12 doesn't send it; the app then keeps calendar
   // edits on the device and syncs everything else. A newer script adds the tab when asked.
+  // `late` columns were added after the tab first went out: a tab made before that may still
+  // lack their header (the app then fills the column under an empty header).
   calendar: {
     key: 'id',
     optional: true,
@@ -113,6 +115,7 @@ export const TABS = {
       ['updated_at', 'updatedAt', 'text'],
       ['updated_by', 'updatedBy', 'text'],
       ['deleted_at', 'deletedAt', 'text'],
+      ['tags', 'tags', 'tags', { late: true }], // 2026-12-02
     ],
   },
 };
@@ -181,7 +184,10 @@ export function fromRow(tab, row, rowNumber) {
 // column would corrupt data silently, so this fails loudly instead.
 export function checkHeaders(tab, header = []) {
   const want = TABS[tab].cols.map((c) => c[0]);
-  const bad = want.findIndex((name, i) => String(header[i] ?? '').trim() !== name);
+  const bad = want.findIndex((name, i) => {
+    const got = String(header[i] ?? '').trim();
+    return got !== name && !(TABS[tab].cols[i][3]?.late && got === '');
+  });
   if (bad !== -1) {
     throw new SchemaError(
       `Sheet tab "${tab}" column ${bad + 1} should be "${want[bad]}" but is "${String(header[bad] ?? '')}". Sync stopped so nothing is written to the wrong column.`,
