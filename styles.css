@@ -283,6 +283,8 @@ main{max-width:1180px;margin:0 auto;padding:28px 28px 80px}
 .undo-btn svg{width:16px;height:16px}
 .undo-btn:disabled{opacity:.4;cursor:default}
 .undo-btn:not(:disabled):hover{border-color:var(--ink)}
+.redo-btn{padding:5px 9px 5px 12px;flex-direction:row-reverse;margin-left:-10px}
+.undo-btn{-webkit-tap-highlight-color:transparent}
 
 /* placeholder on Home */
 .spot{border-style:dashed;background:transparent;box-shadow:none;display:grid;gap:4px;align-content:center;justify-items:center;text-align:center}
@@ -680,8 +682,10 @@ body[data-route=calendar] main{max-width:none;padding:20px 22px 64px}
   .top{flex-wrap:wrap;gap:8px 10px;padding:10px 16px}
   .counts{gap:9px;padding:3px 10px;font-size:11.5px}
   .counts b{font-size:14px}
-  .undo-btn{margin-left:auto}
-  .sync{order:5;flex-basis:100%;padding-left:0}
+  /* second row: sync status on the left, Undo and Redo on the right */
+  .sync{order:5;flex:1 1 calc(100% - 96px);padding-left:0}
+  .undo-btn{order:6}
+  .undo-btn.redo-btn{margin-left:-2px}
   .cal-pop{width:min(300px,calc(100vw - 64px))}
   .edit-dialog{width:calc(100vw - 16px);max-height:calc(100vh - 16px)}
   .pick{grid-template-columns:1fr}

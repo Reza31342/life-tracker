@@ -89,14 +89,16 @@ const wholeNum = (v, min, max) => {
   return Number.isFinite(n) && n >= min && n <= max ? n : null;
 };
 
-// A short message. With { undo: true } it carries an Undo button for the last action.
-function toast(msg, { undo: withUndo = false } = {}) {
+// A short message. With { undo: true } it carries an Undo button for the last action, with
+// { redo: true } a Redo button for the step just undone.
+function toast(msg, { undo: withUndo = false, redo: withRedo = false } = {}) {
   const t = $('#toast');
-  t.innerHTML = `<span>${esc(msg)}</span>${withUndo ? '<button type="button" data-act="undo">Undo</button>' : ''}`;
-  t.classList.toggle('actionable', withUndo);
+  const act = withUndo ? 'undo' : withRedo ? 'redo' : '';
+  t.innerHTML = `<span>${esc(msg)}</span>${act ? `<button type="button" data-act="${act}">${act === 'undo' ? 'Undo' : 'Redo'}</button>` : ''}`;
+  t.classList.toggle('actionable', !!act);
   t.classList.add('show');
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => t.classList.remove('show', 'actionable'), withUndo ? 5000 : 2200);
+  toast.timer = setTimeout(() => t.classList.remove('show', 'actionable'), act ? 5000 : 2200);
 }
 
 const keyField = (tab) => (tab === 'days' ? 'date' : tab === 'settings' ? 'key' : 'id');
@@ -115,9 +117,12 @@ function write(tab, rec, label = 'Change') {
 
 // Puts rows back the way they were before the last action. A row that the action created is
 // removed the way that tab allows: tasks are soft-deleted, picks dismissed, a day's values cleared.
+const plain = (r) => (r ? (({ _row, ...rest }) => rest)(r) : null);
 function undoLast() {
   const entry = undo.pop();
   if (!entry) return toast('Nothing to undo');
+  // For Redo: each row as it is now, before the undo changes it.
+  undo.pushRedo(entry.label, entry.items.map((it) => ({ tab: it.tab, key: it.key, after: plain(current(it.tab, it.key)) })));
   for (const it of entry.items.slice().reverse()) {
     const now = current(it.tab, it.key);
     let rec;
@@ -134,15 +139,42 @@ function undoLast() {
   scheduleSync();
   ui.logSaved = '';
   render();
-  toast(`Undone: ${entry.label}`);
+  paintUndo();
+  toast(`Undone: ${entry.label}`, { redo: true });
 }
 
+// Puts back the step undone last. That step can then be undone again.
+function redoLast() {
+  const entry = undo.popRedo();
+  if (!entry) return toast('Nothing to redo');
+  const back = [];
+  for (const it of entry.items) {
+    back.push({ tab: it.tab, key: it.key, before: plain(current(it.tab, it.key)) });
+    if (!it.after) continue;
+    store.enqueue(it.tab, it.tab === 'cigs' ? it.after : { ...it.after, updatedAt: nowIso(), updatedBy: 'app' });
+  }
+  undo.pushRedone(entry.label, back);
+  scheduleSync();
+  ui.logSaved = '';
+  render();
+  paintUndo();
+  toast(`Redone: ${entry.label}`);
+}
+
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 function paintUndo() {
   const b = $('#undo');
-  if (!b) return;
-  const last = undo.last;
-  b.disabled = !last;
-  b.title = last ? `Undo: ${last.label} (Ctrl+Z)` : 'Nothing to undo';
+  if (b) {
+    const last = undo.last;
+    b.disabled = !last;
+    b.title = last ? `Undo: ${last.label} (${MAC ? '⌘Z' : 'Ctrl+Z'})` : 'Nothing to undo';
+  }
+  const r = $('#redo');
+  if (r) {
+    const next = undo.nextRedo;
+    r.disabled = !next;
+    r.title = next ? `Redo: ${next.label} (${MAC ? '⇧⌘Z' : 'Ctrl+Y'})` : 'Nothing to redo';
+  }
 }
 
 const liveTasks = () => store.rows('tasks').filter((t) => !t.deletedAt);
@@ -1968,6 +2000,7 @@ document.addEventListener('click', (e) => {
   if (!el) return;
   const { act, id } = el.dataset;
   if (act === 'undo') return undoLast();
+  if (act === 'redo') return redoLast();
   if (act === 'sort') { prefs.sort = el.dataset.sort; savePrefs(); return render(); }
   if (act === 'cal-month') {
     const n = +el.dataset.n;
@@ -2171,6 +2204,12 @@ document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && !typing) {
     e.preventDefault();
     return undoLast();
+  }
+  // Redo: Ctrl+Y, or Ctrl+Shift+Z / Cmd+Shift+Z.
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !typing
+    && ((e.shiftKey && e.key.toLowerCase() === 'z') || (!e.shiftKey && e.key.toLowerCase() === 'y'))) {
+    e.preventDefault();
+    return redoLast();
   }
   if (t.matches?.('[data-tag-new]') && e.key === 'Enter' && t.value.trim()) {
     e.preventDefault();

@@ -68,3 +68,24 @@ test('after seal, the next edit of the same row starts a new undo step', () => {
   assert.equal(u.size, 2);
   assert.deepEqual(u.last.items[0].before, { studyMin: 150 });
 });
+
+test('redo: undone steps can be put back, newest first, and a new change clears them', () => {
+  let t = 0;
+  const h = new UndoHistory({ now: () => (t += 10000) });
+  for (let i = 1; i <= 12; i++) h.record(`step ${i}`, 'tasks', `k${i}`, null);
+  for (let i = 12; i >= 1; i--) {
+    const e = h.pop();
+    h.pushRedo(e.label, [{ tab: 'tasks', key: e.items[0].key, after: { id: e.items[0].key, title: `v${i}` } }]);
+  }
+  assert.equal(h.size, 0);
+  assert.equal(h.redos.length, 12, 'all twelve can be redone');
+  assert.equal(h.nextRedo.label, 'step 1');
+  const r = h.popRedo();
+  assert.deepEqual(r.items[0].after, { id: 'k1', title: 'v1' });
+  h.pushRedone(r.label, [{ tab: 'tasks', key: 'k1', before: null }]);
+  assert.equal(h.last.label, 'step 1');
+  assert.equal(h.nextRedo.label, 'step 2', 'the rest stay');
+  h.record('step 2', 'tasks', 'k1', { id: 'k1' }); // a new change, even right away, is its own step
+  assert.equal(h.size, 2, 'not merged into the redone step');
+  assert.equal(h.redos.length, 0, 'a new change clears redo');
+});
