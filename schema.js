@@ -121,6 +121,25 @@ export const TABS = {
       ['tags', 'tags', 'tags', { late: true }], // 2026-12-02
     ],
   },
+  // The daily plan (see plan.js): to-dos and time blocks per day. Optional like the calendar.
+  plan: {
+    key: 'id',
+    optional: true,
+    cols: [
+      ['id', 'id', 'text'],
+      ['date', 'date', 'text'],
+      ['title', 'title', 'text'],
+      ['start', 'start', 'text'],
+      ['end', 'end', 'text'],
+      ['done', 'done', 'bool'],
+      ['sort', 'sort', 'int'],
+      ['task', 'task', 'text'],
+      ['created_at', 'createdAt', 'text'],
+      ['updated_at', 'updatedAt', 'text'],
+      ['updated_by', 'updatedBy', 'text'],
+      ['deleted_at', 'deletedAt', 'text'],
+    ],
+  },
 };
 
 // Screentime is written by Claude only and is not shown in the app, so the app does not sync it.

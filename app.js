@@ -8,6 +8,7 @@ import { syncOnce } from './sync.js';
 import { typed, longDate, weekdayOf } from './dates.js';
 import { parseRanges, rangesTotal, parseDuration, fmtHM } from './time.js';
 import { UndoHistory } from './undo.js';
+import { parsePlanInput, layoutBlocks, nextFree, hourSpan, toMin, toHHMM, showClock, showRange, DAY_MIN } from './plan.js';
 import {
   BOARD_KEY, INK_KEY, BOARD_MAX, PALETTE, SIZES, DEFAULTS, PEN_WIDTHS,
   parseBoard, serializeBoard, parseInk, serializeInk, mountBoard,
@@ -128,7 +129,7 @@ function undoLast() {
     let rec;
     if (it.before) rec = it.before;
     else if (!now) continue;
-    else if (it.tab === 'tasks' || it.tab === 'cigs' || it.tab === 'calendar') rec = { ...now, deletedAt: nowIso() };
+    else if (it.tab === 'tasks' || it.tab === 'cigs' || it.tab === 'calendar' || it.tab === 'plan') rec = { ...now, deletedAt: nowIso() };
     else if (it.tab === 'picks') rec = { ...now, status: 'dismissed' };
     else if (it.tab === 'settings') rec = { ...now, value: '' };
     else if (it.tab === 'days') rec = { date: now.date, gymType: now.gymType || '' };
@@ -1142,6 +1143,7 @@ function viewTrends() {
 const connected = () => !!(store.data.device.bridgeUrl && store.data.device.bridgeKey);
 const bridge = () => createBridge({ url: store.data.device.bridgeUrl, key: store.data.device.bridgeKey });
 
+let pulledThisSession = false; // a sync has read the sheet since the app opened
 function syncLabel() {
   const d = store.data.device;
   if (!connected()) return 'Not connected · saved on this device';
@@ -1155,7 +1157,8 @@ function syncLabel() {
   if (d.lastError) return d.lastError;
   if (waiting) return `${waiting} waiting to sync`;
   const base = d.lastSyncAt ? `Synced ${clockAt(d.lastSyncAt)}` : 'Not synced yet';
-  return blocked ? `${base} · calendar waits for the script update` : base;
+  const which = [...new Set(store.data.outbox.filter((op) => !store.hasTab(op.tab)).map((op) => op.tab))].join(' and ');
+  return blocked ? `${base} · ${which} ${which.includes(' and ') ? 'wait' : 'waits'} for the script update` : base;
 }
 
 function paintSync() {
@@ -1173,6 +1176,7 @@ function viewSettings() {
   return `
   <div class="tasks-page">
     <header class="page-head"><h1>Settings</h1><span class="muted" id="sync-detail">${esc(syncLabel())}</span></header>
+    <nav class="more-pages card" aria-label="More pages"><a href="#picks">Picks</a><a href="#board">Whiteboard</a></nav>
     <div class="settings">
       <form class="card" id="connect-form" style="display:grid;gap:14px" autocomplete="off">
         <h2>Google Sheet</h2>
@@ -1259,6 +1263,7 @@ async function runSync() {
   paintSync();
   try {
     const result = await syncOnce(store, { api: bridge() });
+    pulledThisSession = true;
     d.lastSyncAt = nowIso();
     d.lastError = '';
     connectionLost = false;
@@ -1723,6 +1728,477 @@ function saveCalEntry(form) {
   toast(e ? 'Saved' : `Added “${rec.title.slice(0, 40)}”`, { undo: true });
 }
 
+/* ---------- daily plan ---------- */
+// One list of items per day, seen two ways: a to-do list, or a timeline of time blocks with the
+// day's to-dos beside it. Items live in the sheet's "plan" tab (see plan.js).
+const HOUR_PX = 52;
+const planOf = (day) => store.rows('plan').filter((p) => !p.deletedAt && p.date === day)
+  .sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0) || String(a.createdAt).localeCompare(String(b.createdAt)));
+const taskById = (id) => (id ? store.rows('tasks').find((t) => t.id === id && !t.deletedAt) : null);
+const planDone = (p) => !!p.done || taskById(p.task)?.status === 'done';
+const isBlock = (p) => toMin(p.start) != null && toMin(p.end) != null;
+// Minutes since midnight now; after midnight but before the day rolls over, past 24:00.
+const planNow = () => { const n = minutesAt(new Date()); return n < (store.setting('day_rollover_hour', 4) * 60) ? n + DAY_MIN : n; };
+const CLOCK_BTN = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 4.6V8l2.3 1.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
+
+function planSetupCard() {
+  if (store.hasTab('plan') || !pulledThisSession) return '';
+  return `<section class="card cal-setup">
+    <h2>One step to finish the plan</h2>
+    <p>Your sheet's script needs its newer version so the sheet can hold your plan. Until then, what you add here stays on this device and syncs after the update.</p>
+    <ol>
+      <li>Open the <a href="https://raw.githubusercontent.com/Reza31342/life-tracker/main/apps-script/Code.gs" target="_blank" rel="noopener">new script</a>, select all of it and copy it.</li>
+      <li>In your Google Sheet: <b>Extensions → Apps Script</b>. Replace all the code there with the copy and save.</li>
+      <li><b>Deploy → Manage deployments</b> → the pencil → <b>Version: New version</b> → <b>Deploy</b>.</li>
+    </ol>
+    <p class="muted small">Your link and key stay the same. The script then adds a "plan" tab to your sheet by itself.</p>
+  </section>`;
+}
+
+function viewPlan() {
+  const t = today();
+  const day = ui.planDay || t;
+  const items = planOf(day);
+  const time = prefs.planView === 'time';
+  const prev = shiftDay(day, -1);
+  const left = planOf(prev).filter((p) => !planDone(p));
+  const rel = day === t ? 'Today' : day === shiftDay(t, 1) ? 'Tomorrow' : day === shiftDay(t, -1) ? 'Yesterday' : '';
+  const carry = left.length ? `<button type="button" class="ghost plan-carry" data-act="plan-carry">Bring over ${left.length} unfinished from ${prev === shiftDay(t, -1) ? 'yesterday' : esc(calLongDate(prev))}</button>` : '';
+  return `<div class="plan-page${time ? ' is-time' : ''}">
+    ${planSetupCard()}
+    <header class="plan-head">
+      <h1>Plan</h1>
+      <div class="plan-nav">
+        <button type="button" data-act="plan-day" data-n="-1" aria-label="Day before">‹</button>
+        <span class="plan-date">${rel ? `<b>${rel}</b> · ` : ''}${esc(calLongDate(day))}</span>
+        <button type="button" data-act="plan-day" data-n="1" aria-label="Day after">›</button>
+        ${day !== t ? '<button type="button" class="plan-today" data-act="plan-day" data-n="0">Today</button>' : ''}
+      </div>
+      <div class="seg-tabs" role="group" aria-label="View">${[['list', 'To-do'], ['time', 'Timeline']].map(([v, l]) =>
+        `<button type="button" data-act="plan-view" data-v="${v}" aria-pressed="${(time ? 'time' : 'list') === v}">${l}</button>`).join('')}</div>
+    </header>
+    <form id="plan-add" class="card plan-add" autocomplete="off">
+      <input name="text" maxlength="200" placeholder="${time ? 'e.g. 12-13 Lecture' : 'Add a to-do… or 12-13 Lecture'}" aria-label="Add to the plan: a to-do, or a time and what to do" enterkeyhint="done" autocomplete="off">
+      <button type="submit" class="primary">Add</button>
+      <p class="plan-hint" aria-live="polite"></p>
+    </form>
+    ${time ? planTimeline(day, items, carry) : planList(day, items, carry)}
+  </div>`;
+}
+
+function planRow(p, { sched = false } = {}) {
+  const done = planDone(p);
+  const task = taskById(p.task);
+  return `<li class="pl${done ? ' done' : ''}" data-id="${esc(p.id)}">
+    <span class="pl-grip" data-grip title="Drag to move" aria-hidden="true"></span>
+    <input type="checkbox" data-plan-done="${esc(p.id)}"${done ? ' checked' : ''} aria-label="Done: ${esc(p.title)}">
+    <button type="button" class="pl-title" data-act="plan-edit" data-id="${esc(p.id)}">${p.start ? `<span class="pl-time">${esc(showRange(p))}</span>` : ''}<span class="pl-text">${esc(p.title)}</span>${task ? `<span class="pl-task" title="One of your tasks">${task.timeMin ? `${CLOCK}${fmtTime(task.timeMin)}` : 'task'}</span>` : ''}</button>
+    ${sched ? `<button type="button" class="pl-sched" data-act="plan-sched" data-id="${esc(p.id)}" title="Give it a time" aria-label="Give “${esc(p.title)}” a time">${CLOCK_BTN}</button>` : ''}
+    <button type="button" class="x" data-act="plan-del" data-id="${esc(p.id)}" aria-label="Remove ${esc(p.title)}">×</button>
+  </li>`;
+}
+
+function planList(day, items, carry) {
+  const open = items.filter((p) => !planDone(p));
+  const done = items.filter(planDone);
+  return `<div class="plan-main">
+    <section class="card plan-list-card">
+      ${carry}
+      <ul class="plan-list" data-day="${day}">${open.map((p) => planRow(p)).join('')}</ul>
+      ${open.length ? '' : `<p class="muted plan-empty">${items.length ? 'All done for this day.' : 'Nothing planned yet. Type above and press Enter.'}</p>`}
+      ${done.length ? `<ul class="plan-list done-list">${done.map((p) => planRow(p)).join('')}</ul>` : ''}
+    </section>
+    <aside class="plan-side">${planTaskSuggest(items)}</aside>
+  </div>`;
+}
+
+function planTaskSuggest(items) {
+  const inPlan = new Set(items.map((p) => p.task).filter(Boolean));
+  const list = sortTasks(liveTasks().filter((x) => x.status !== 'done' && !inPlan.has(x.id)), 'urgency').slice(0, 8);
+  if (!list.length) return '';
+  return `<section class="card plan-from">
+    <h2>From your tasks</h2>
+    <ul>${list.map((x) => `<li><button type="button" data-act="plan-from-task" data-id="${esc(x.id)}" title="${prefs.planView === 'time' ? 'Put it in the next free time' : 'Add to this day'}"><span class="pf-plus" aria-hidden="true">+</span><span class="pf-title">${esc(x.title)}</span><span class="pf-meta">${x.deadline ? dueChip(x.deadline) : ''}${timeChip(x.timeMin)}</span></button></li>`).join('')}</ul>
+  </section>`;
+}
+
+function planTimeline(day, items, carry) {
+  const blocks = items.filter(isBlock);
+  const todos = items.filter((p) => !isBlock(p) && !planDone(p));
+  const cal = (expand(calEntries(), day, day).get(day) || []).filter((e) => e.kind !== 'note');
+  const calTimed = cal.filter((e) => toMin(e.start) != null);
+  const calAllDay = cal.filter((e) => toMin(e.start) == null);
+  const calEnd = (e) => (toMin(e.end) > toMin(e.start) ? toMin(e.end) : Math.min(DAY_MIN, toMin(e.start) + 60));
+  const all = [
+    ...blocks.map((p) => ({ id: p.id, s: toMin(p.start), e: toMin(p.end) })),
+    ...calTimed.map((e) => ({ id: `cal:${e.id}`, s: toMin(e.start), e: calEnd(e) })),
+  ];
+  const { from, to } = hourSpan(all);
+  const L = layoutBlocks(all);
+  const y = (m) => ((m - from) / 60) * HOUR_PX;
+  const place = (id, s, e) => { const l = L.get(id); return `top:${y(s)}px;height:${Math.max(16, y(e) - y(s))}px;--col:${l.col};--cols:${l.cols}`; };
+  const hours = [];
+  for (let h = from; h < to; h += 60) hours.push(`<div class="tl-hour" style="top:${y(h)}px"><span>${showClock(toHHMM(h))}</span></div>`);
+  const blockHtml = blocks.map((p) => {
+    const s = toMin(p.start);
+    const e = toMin(p.end);
+    return `<div class="tl-b${planDone(p) ? ' done' : ''}${e - s <= 30 ? ' short' : ''}" data-id="${esc(p.id)}" style="${place(p.id, s, e)}" tabindex="0" role="button" aria-label="${esc(showRange(p))}, ${esc(p.title)}">
+      <span class="tl-t">${esc(p.title)}</span><span class="tl-r">${esc(showRange(p))}</span><span class="tl-resize" data-resize aria-hidden="true"></span></div>`;
+  }).join('');
+  const calHtml = calTimed.map((e) => `<div class="tl-cal${calEnd(e) - toMin(e.start) <= 30 ? ' short' : ''}" style="${place(`cal:${e.id}`, toMin(e.start), calEnd(e))};--k:${evColor(e)}"><span class="tl-t">${esc(e.title)}</span><span class="tl-r">${showClock(e.start)}${e.end ? `–${showClock(e.end)}` : ''}${e.place ? ` · ${esc(e.place)}` : ''}</span></div>`).join('');
+  const n = planNow();
+  const now = day === today() && n >= from && n <= to ? `<div class="tl-now" style="top:${y(n)}px" aria-hidden="true"></div>` : '';
+  return `<div class="plan-main">
+    <section class="card tl-card">
+      ${calAllDay.length ? `<div class="tl-allday">${calAllDay.map((e) => `<span class="tl-ad" style="--k:${evColor(e)}">${esc(e.title)}</span>`).join('')}</div>` : ''}
+      <div class="tl-scroll">
+        <div class="tl" data-day="${day}" data-from="${from}" data-to="${to}" style="height:${y(to)}px">
+          ${hours.join('')}
+          <div class="tl-lane">${calHtml}${blockHtml}${now}</div>
+        </div>
+      </div>
+      <p class="muted small tl-help">${matchMedia('(hover: none)').matches ? 'Tap the timeline to add something there. Hold a block, then drag to move it.' : 'Click or drag on the timeline to add. Drag a block to move it, its lower edge to change when it ends.'}</p>
+    </section>
+    <aside class="plan-side">
+      <section class="card plan-todos">
+        <h2>To-dos without a time</h2>
+        ${carry}
+        <ul class="plan-list" data-day="${day}">${todos.map((p) => planRow(p, { sched: true })).join('') || '<li class="muted plan-empty">None. A line without a time goes here.</li>'}</ul>
+      </section>
+      ${planTaskSuggest(items)}
+    </aside>
+  </div>`;
+}
+
+function addPlanItem(day, { title, start = '', end = '', task = '' }, label = 'Added to the plan') {
+  const items = planOf(day);
+  const sort = items.length ? Math.max(...items.map((p) => p.sort ?? 0)) + 1 : 1;
+  const rec = { id: newId(), date: day, title: String(title).slice(0, 200), start, end, done: false, sort, task, createdAt: nowIso(), deletedAt: '' };
+  write('plan', rec, label);
+  return rec;
+}
+
+// Ticking a plan item that came from a task ticks the task too (one undo step).
+function setPlanDone(p, done) {
+  const task = taskById(p.task);
+  undo.group(done ? 'Done in the plan' : 'Not done in the plan', () => {
+    write('plan', { ...p, done }, done ? 'Done in the plan' : 'Not done in the plan');
+    if (task && (task.status === 'done') !== done) write('tasks', { ...task, status: done ? 'done' : 'open', doneAt: done ? nowIso() : '' });
+  });
+}
+
+// The first free stretch for something `len` minutes long: from now (today) or 9:00.
+function planFreeSlot(day, len, exceptId = '') {
+  const busy = planOf(day).filter((p) => isBlock(p) && p.id !== exceptId).map((p) => ({ s: toMin(p.start), e: toMin(p.end) }));
+  for (const e of (expand(calEntries(), day, day).get(day) || [])) if (toMin(e.start) != null) busy.push({ s: toMin(e.start), e: toMin(e.end) > toMin(e.start) ? toMin(e.end) : toMin(e.start) + 60 });
+  const from = day === today() ? Math.min(planNow(), DAY_MIN - len) : 9 * 60;
+  const s = nextFree(busy, Math.max(0, from), len);
+  return { start: toHHMM(s), end: toHHMM(Math.min(DAY_MIN, s + len)) };
+}
+
+function openPlanItem(id, preset = null) {
+  const dlg = $('#edit');
+  const p = store.rows('plan').find((x) => x.id === id);
+  if (!dlg || !p) return;
+  const task = taskById(p.task);
+  const start = preset ? preset.start : p.start;
+  const end = preset ? preset.end : p.end;
+  const inTime = (v) => (v === '24:00' ? '00:00' : v || '');
+  dlg.innerHTML = `<form id="plan-form" class="quick open always edit-form plan-form" data-id="${esc(p.id)}" autocomplete="off">
+    <div class="edit-head"><h2 id="edit-title" tabindex="-1">${preset ? 'Give it a time' : 'Plan item'}</h2><button type="button" class="x" data-act="edit-close" aria-label="Close">×</button></div>
+    <label class="ef"><span class="lbl">What</span><input name="title" required maxlength="200" value="${esc(p.title)}"></label>
+    <div class="cf-row">
+      <label class="ef cf-time"><span class="lbl">From</span><input name="start" type="time" step="300" value="${esc(inTime(start))}"></label>
+      <label class="ef cf-time"><span class="lbl">To</span><input name="end" type="time" step="300" value="${esc(inTime(end))}"></label>
+      <label class="pf-done"><input type="checkbox" name="done"${planDone(p) ? ' checked' : ''}><span>Done</span></label>
+    </div>
+    <p class="muted small">Without times it is a to-do for the day.${task ? ` It is your task “${esc(task.title)}”${task.timeMin ? ` (${fmtTime(task.timeMin)})` : ''}; ticking it here ticks the task too.` : ''}</p>
+    <div class="edit-foot">
+      <button type="button" class="ghost danger" data-act="plan-del" data-id="${esc(p.id)}">Remove</button>
+      ${p.start && !preset ? `<button type="button" class="ghost" data-act="plan-untime" data-id="${esc(p.id)}">Remove the time</button>` : ''}
+      <span class="grow"></span>
+      <button type="button" class="ghost" data-act="edit-close">Cancel</button>
+      <button type="submit" class="primary">Save</button>
+    </div>
+  </form>`;
+  if (!dlg.open) dlg.showModal();
+  dlg.querySelector(preset ? 'input[name=start]' : '#edit-title').focus();
+}
+
+function savePlanItem(form) {
+  const p = store.rows('plan').find((x) => x.id === form.dataset.id);
+  if (!p) return closeEdit();
+  const f = new FormData(form);
+  const title = String(f.get('title') || '').trim();
+  if (!title) return;
+  let start = cleanTime(f.get('start'));
+  let end = cleanTime(f.get('end'));
+  if (!start) end = '';
+  else {
+    if (end === '00:00') end = '24:00';
+    if (!end || toMin(end) <= toMin(start)) end = toHHMM(Math.min(DAY_MIN, toMin(start) + 60));
+  }
+  const done = f.get('done') === 'on';
+  undo.group('Edited plan item', () => {
+    write('plan', { ...p, title: title.slice(0, 200), start, end, done }, 'Edited plan item');
+    const task = taskById(p.task);
+    if (task && (task.status === 'done') !== done) write('tasks', { ...task, status: done ? 'done' : 'open', doneAt: done ? nowIso() : '' });
+  });
+  undo.seal();
+  closeEdit();
+  render();
+}
+
+// Live preview under the input line: how the app reads what you typed.
+function paintPlanHint(input) {
+  const hint = input.form?.querySelector('.plan-hint');
+  if (!hint) return;
+  const v = input.value.trim();
+  if (!v) { hint.textContent = ''; return; }
+  const r = parsePlanInput(v);
+  hint.textContent = r.start ? `${showRange(r)} · ${r.title}` : `To-do: ${r.title}`;
+  hint.classList.toggle('timed', !!r.start);
+}
+
+/* Timeline and list gestures. Mouse: drag on empty time to add, drag a block to move it, its
+   lower edge to resize. Touch: tap empty time to add, hold a block to move it. Lists: drag the
+   grip to reorder, or (with the timeline open) onto the timeline to give a to-do a time. */
+let planDrag = null;
+const snap = (m, step = 15) => Math.round(m / step) * step;
+function tlInfo() {
+  const tl = $('.tl');
+  if (!tl) return null;
+  const from = +tl.dataset.from;
+  const to = +tl.dataset.to;
+  const r = tl.getBoundingClientRect();
+  return { tl, day: tl.dataset.day, from, to, top: r.top, left: r.left, right: r.right, bottom: r.bottom, minAt: (clientY) => from + ((clientY - r.top) / HOUR_PX) * 60 };
+}
+const pxOf = (info, m) => ((m - info.from) / 60) * HOUR_PX;
+
+function newBlockEditor(s, e) {
+  const info = tlInfo();
+  if (!info) return;
+  $('.tl-new')?.remove();
+  const box = document.createElement('div');
+  box.className = 'tl-new';
+  box.style.top = `${pxOf(info, s)}px`;
+  box.style.height = `${Math.max(28, pxOf(info, e) - pxOf(info, s))}px`;
+  box.innerHTML = `<span class="tl-r">${showClock(toHHMM(s))}–${showClock(toHHMM(e))}</span><input maxlength="200" placeholder="What?" aria-label="What to do from ${showClock(toHHMM(s))} to ${showClock(toHHMM(e))}" enterkeyhint="done">`;
+  info.tl.querySelector('.tl-lane').append(box);
+  const input = box.querySelector('input');
+  let finished = false;
+  const finish = (save) => {
+    if (finished) return;
+    finished = true;
+    const title = input.value.trim();
+    box.remove();
+    if (save && title) { addPlanItem(info.day, { title, start: toHHMM(s), end: toHHMM(e) }); render(); } else render();
+  };
+  input.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); finish(true); }
+    if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finish(false); }
+  });
+  // A tap's follow-up click lands on the box: keep the typing focus in the field.
+  box.addEventListener('mousedown', (ev) => { if (ev.target !== input) { ev.preventDefault(); input.focus({ preventScroll: true }); } });
+  input.addEventListener('blur', () => setTimeout(() => finish(true), 0));
+  input.focus({ preventScroll: true });
+  box.scrollIntoView({ block: 'nearest' });
+}
+
+function startTimelineDrag(e, info) {
+  const block = e.target.closest('.tl-b');
+  const touch = e.pointerType === 'touch';
+  if (block) {
+    const p = store.rows('plan').find((x) => x.id === block.dataset.id);
+    if (!p) return;
+    planDrag = { kind: 'block', mode: e.target.closest('[data-resize]') && !touch ? 'resize' : 'move', el: block, p, info,
+      y0: e.clientY, x0: e.clientX, s0: toMin(p.start), e0: toMin(p.end), moved: false, armed: !touch, id: e.pointerId };
+    if (touch) planDrag.timer = setTimeout(() => { if (planDrag && !planDrag.moved) { planDrag.armed = true; block.classList.add('lifted'); navigator.vibrate?.(15); } }, 350);
+    else e.preventDefault();
+    return;
+  }
+  if (e.target.closest('.tl-new')) return;
+  const m = info.minAt(e.clientY);
+  if (m < info.from || m > info.to) return;
+  if (touch) { planDrag = { kind: 'tap', info, y0: e.clientY, x0: e.clientX, m, moved: false, id: e.pointerId }; return; }
+  e.preventDefault();
+  const s = Math.max(info.from, Math.floor(m / 15) * 15);
+  const ghost = document.createElement('div');
+  ghost.className = 'tl-ghost';
+  info.tl.querySelector('.tl-lane').append(ghost);
+  planDrag = { kind: 'range', info, s, e: s + 15, ghost, y0: e.clientY, moved: false, id: e.pointerId };
+  paintGhost();
+}
+function paintGhost() {
+  const d = planDrag;
+  const a = Math.min(d.s, d.e);
+  const b = Math.max(d.s, d.e);
+  d.ghost.style.top = `${pxOf(d.info, a)}px`;
+  d.ghost.style.height = `${pxOf(d.info, b) - pxOf(d.info, a)}px`;
+  d.ghost.textContent = `${showClock(toHHMM(a))}–${showClock(toHHMM(b))}`;
+}
+
+function startRowDrag(e, row) {
+  const p = store.rows('plan').find((x) => x.id === row.dataset.id);
+  if (!p) return;
+  e.preventDefault();
+  const list = row.parentElement;
+  const r = row.getBoundingClientRect();
+  const ghost = row.cloneNode(true);
+  ghost.classList.add('pl-ghost');
+  ghost.style.width = `${r.width}px`;
+  ghost.style.left = `${r.left}px`;
+  ghost.style.top = `${r.top}px`;
+  document.body.append(ghost);
+  row.classList.add('pl-placeholder');
+  planDrag = { kind: 'row', p, row, list, ghost, dy: e.clientY - r.top, moved: false, id: e.pointerId, overTl: null };
+}
+
+document.addEventListener('pointerdown', (e) => {
+  if (e.button > 0 || planDrag) return;
+  const page = e.target.closest?.('.plan-page');
+  if (!page) return;
+  const grip = e.target.closest('[data-grip]');
+  if (grip) return startRowDrag(e, grip.closest('.pl'));
+  const info = e.target.closest('.tl') ? tlInfo() : null;
+  if (info) startTimelineDrag(e, info);
+});
+
+document.addEventListener('pointermove', (e) => {
+  const d = planDrag;
+  if (!d || e.pointerId !== d.id) return;
+  if (d.kind === 'tap' || (d.kind === 'block' && !d.armed)) {
+    if (Math.abs(e.clientY - d.y0) > 8 || Math.abs(e.clientX - d.x0) > 8) { clearTimeout(d.timer); planDrag = null; } // a scroll
+    return;
+  }
+  d.moved = d.moved || Math.abs(e.clientY - (d.y0 ?? e.clientY)) > 3 || d.kind === 'row';
+  autoScrollTimeline(e.clientY);
+  if (d.kind === 'range') {
+    const info = tlInfo();
+    d.e = Math.min(info.to, Math.max(info.from, snap(info.minAt(e.clientY))));
+    if (d.e === d.s) d.e = d.s + 15;
+    return paintGhost();
+  }
+  if (d.kind === 'block') {
+    const info = tlInfo();
+    // Pixels moved within the timeline (it may have scrolled since the drag began).
+    const delta = snap((((e.clientY - d.y0) - (info.top - d.info.top)) / HOUR_PX) * 60);
+    const len = d.e0 - d.s0;
+    if (d.mode === 'move') { d.s = Math.min(Math.max(0, d.s0 + delta), DAY_MIN - len); d.e = d.s + len; } else { d.s = d.s0; d.e = Math.min(DAY_MIN, Math.max(d.s0 + 15, d.e0 + delta)); }
+    d.el.style.top = `${pxOf(info, d.s)}px`;
+    d.el.style.height = `${Math.max(16, pxOf(info, d.e) - pxOf(info, d.s))}px`;
+    d.el.querySelector('.tl-r').textContent = `${showClock(toHHMM(d.s))}–${showClock(toHHMM(d.e))}`;
+    d.el.classList.add('dragging');
+    return;
+  }
+  if (d.kind === 'row') {
+    d.ghost.style.top = `${e.clientY - d.dy}px`;
+    const info = tlInfo();
+    const overTl = info && e.clientX >= info.left && e.clientX <= info.right && e.clientY >= Math.max(info.top, $('.tl-scroll').getBoundingClientRect().top) && e.clientY <= $('.tl-scroll').getBoundingClientRect().bottom;
+    d.overTl = overTl ? Math.max(info.from, Math.min(info.to - 15, snap(info.minAt(e.clientY - d.dy + 10)))) : null;
+    d.ghost.classList.toggle('to-time', d.overTl != null);
+    if (d.overTl != null) {
+      const len = taskById(d.p.task)?.timeMin || 60;
+      d.ghost.querySelector('.pl-title').dataset.at = `${showClock(toHHMM(d.overTl))}–${showClock(toHHMM(Math.min(DAY_MIN, d.overTl + len)))}`;
+      return;
+    }
+    const rows = [...d.list.querySelectorAll('.pl:not(.pl-placeholder)')];
+    const after = rows.find((r) => { const b = r.getBoundingClientRect(); return e.clientY < b.top + b.height / 2; });
+    if (after) d.list.insertBefore(d.row, after); else d.list.append(d.row);
+  }
+});
+
+function autoScrollTimeline(clientY) {
+  const sc = $('.tl-scroll');
+  if (!sc || !planDrag || planDrag.kind === 'row') return;
+  const r = sc.getBoundingClientRect();
+  if (clientY < r.top + 28) sc.scrollTop -= 10;
+  else if (clientY > r.bottom - 28) sc.scrollTop += 10;
+}
+
+function endPlanDrag(e, cancelled = false) {
+  const d = planDrag;
+  if (!d || (e && e.pointerId !== d.id)) return;
+  planDrag = null;
+  clearTimeout(d.timer);
+  if (d.kind === 'tap') {
+    if (cancelled) return;
+    const s = Math.max(d.info.from, Math.floor(d.m / 30) * 30);
+    return newBlockEditor(s, Math.min(DAY_MIN, s + 60));
+  }
+  if (d.kind === 'range') {
+    d.ghost.remove();
+    if (cancelled) return;
+    let a = Math.min(d.s, d.e);
+    let b = Math.max(d.s, d.e);
+    if (!d.moved || b - a < 15) { a = Math.max(d.info.from, Math.floor(d.s / 30) * 30); b = Math.min(DAY_MIN, a + 60); }
+    return newBlockEditor(a, b);
+  }
+  if (d.kind === 'block') {
+    d.el.classList.remove('lifted', 'dragging');
+    if (cancelled) return render();
+    if (!d.moved || d.s === undefined || (d.s === d.s0 && d.e === d.e0)) {
+      if (!d.moved) openPlanItem(d.p.id);
+      return render();
+    }
+    write('plan', { ...d.p, start: toHHMM(d.s), end: toHHMM(d.e) }, d.mode === 'move' ? 'Moved in the plan' : 'Changed the end');
+    undo.seal();
+    return render();
+  }
+  if (d.kind === 'row') {
+    d.ghost.remove();
+    d.row.classList.remove('pl-placeholder');
+    if (cancelled) return render();
+    if (d.overTl != null) {
+      const len = taskById(d.p.task)?.timeMin || 60;
+      write('plan', { ...d.p, start: toHHMM(d.overTl), end: toHHMM(Math.min(DAY_MIN, d.overTl + len)) }, 'Gave a time');
+      undo.seal();
+      return render();
+    }
+    // New place in the list: between the rows now above and below it.
+    const ids = [...d.list.querySelectorAll('.pl')].map((r) => r.dataset.id);
+    const i = ids.indexOf(d.p.id);
+    const all = planOf(d.p.date);
+    const sortOf = (id) => all.find((x) => x.id === id)?.sort ?? 0;
+    const prev = i > 0 ? sortOf(ids[i - 1]) : null;
+    const next = i < ids.length - 1 ? sortOf(ids[i + 1]) : null;
+    const sort = prev == null && next == null ? d.p.sort : prev == null ? next - 1 : next == null ? prev + 1 : (prev + next) / 2;
+    if (sort !== d.p.sort) { write('plan', { ...d.p, sort }, 'Reordered the plan'); undo.seal(); }
+    return render();
+  }
+}
+document.addEventListener('pointerup', (e) => endPlanDrag(e));
+document.addEventListener('pointercancel', (e) => endPlanDrag(e, true));
+// Once a block is held on a touch screen, the finger moves the block, not the page.
+document.addEventListener('touchmove', (e) => { if (planDrag && (planDrag.kind === 'row' || (planDrag.kind === 'block' && planDrag.armed))) e.preventDefault(); }, { passive: false });
+document.addEventListener('keydown', (e) => {
+  const b = e.target.closest?.('.tl-b');
+  if (b && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openPlanItem(b.dataset.id); }
+});
+
+// Keeps the timeline where it was across redraws; the first time a day opens, near now or the
+// first block.
+function mountPlan() {
+  const sc = $('.tl-scroll');
+  if (!sc) return;
+  const tl = sc.querySelector('.tl');
+  const key = tl.dataset.day;
+  if (ui.planScroll?.key === key) sc.scrollTop = ui.planScroll.top;
+  else {
+    const from = +tl.dataset.from;
+    const first = planOf(key).filter(isBlock).map((p) => toMin(p.start)).sort((a, b) => a - b)[0];
+    const target = key === today() ? planNow() - 60 : first != null ? first - 30 : 8 * 60;
+    sc.scrollTop = Math.max(0, ((target - from) / 60) * HOUR_PX);
+  }
+  sc.onscroll = () => { ui.planScroll = { key, top: sc.scrollTop }; };
+  ui.planScroll = { key, top: sc.scrollTop };
+}
+setInterval(() => {
+  const line = $('.tl-now');
+  const tl = $('.tl');
+  if (line && tl) line.style.top = `${((planNow() - +tl.dataset.from) / 60) * HOUR_PX}px`;
+}, 60000);
+
 /* ---------- task whiteboard ---------- */
 
 const readBoard = () => parseBoard(store.setting(BOARD_KEY, ''));
@@ -1871,7 +2347,7 @@ function mountBoardPage() {
 
 /* ---------- shell ---------- */
 
-const VIEWS = { home: viewHome, tasks: viewTasks, calendar: viewCalendar, board: viewBoard, picks: viewPicks, trends: viewTrends, settings: viewSettings };
+const VIEWS = { home: viewHome, tasks: viewTasks, plan: viewPlan, calendar: viewCalendar, board: viewBoard, picks: viewPicks, trends: viewTrends, settings: viewSettings };
 
 function currentRoute() {
   const h = location.hash.slice(1);
@@ -1884,7 +2360,7 @@ const hasDraft = () => [...document.querySelectorAll('#view form.quick input[nam
 const editingInView = () => {
   const a = document.activeElement;
   const inForm = !!a && !!a.closest?.('#view') && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || !!a.closest('form'));
-  return inForm || hasDraft() || !!boardCtl?.busy() || !!paintStroke;
+  return inForm || hasDraft() || !!boardCtl?.busy() || !!paintStroke || !!planDrag;
 };
 let deferredRender = false;
 
@@ -1944,6 +2420,7 @@ function render({ keepDrafts = true } = {}) {
   layoutTagBoxes();
   mountBoardPage();
   mountCalendar();
+  mountPlan();
 }
 
 // Keeps the Home card's sentence on the lines it was written in: the font shrinks (down to 11px)
@@ -2037,6 +2514,53 @@ document.addEventListener('click', (e) => {
     return;
   }
   if (act === 'cal-add') return openCalAdd(el.dataset.key);
+  if (act === 'plan-day') {
+    const n = +el.dataset.n;
+    ui.planDay = n === 0 ? today() : shiftDay(ui.planDay || today(), n);
+    return render();
+  }
+  if (act === 'plan-view') { prefs.planView = el.dataset.v === 'time' ? 'time' : 'list'; savePrefs(); return render(); }
+  if (act === 'plan-edit') return openPlanItem(id);
+  if (act === 'plan-del' || act === 'plan-untime') {
+    const p = store.rows('plan').find((x) => x.id === id);
+    if (!p) return;
+    if (act === 'plan-del') write('plan', { ...p, deletedAt: nowIso() }, 'Removed from the plan');
+    else write('plan', { ...p, start: '', end: '' }, 'Removed the time');
+    undo.seal();
+    if ($('#edit')?.open) closeEdit();
+    render();
+    if (act === 'plan-del') toast(`Removed “${p.title.slice(0, 40)}”`, { undo: true });
+    return;
+  }
+  if (act === 'plan-from-task') {
+    const task = taskById(id);
+    if (!task) return;
+    const day = ui.planDay || today();
+    // On the timeline it goes into the next free time, as long as the task's time (or an hour).
+    const slot = prefs.planView === 'time' ? planFreeSlot(day, task.timeMin || 60) : { start: '', end: '' };
+    addPlanItem(day, { title: task.title, task: task.id, ...slot }, 'Added a task to the plan');
+    undo.seal();
+    render();
+    toast(slot.start ? `Planned ${showRange(slot)}: “${task.title.slice(0, 30)}”` : `Added “${task.title.slice(0, 40)}”`, { undo: true });
+    return;
+  }
+  if (act === 'plan-sched') {
+    const p = store.rows('plan').find((x) => x.id === id);
+    if (p) openPlanItem(p.id, planFreeSlot(p.date, taskById(p.task)?.timeMin || 60, p.id));
+    return;
+  }
+  if (act === 'plan-carry') {
+    const day = ui.planDay || today();
+    const left = planOf(shiftDay(day, -1)).filter((p) => !planDone(p));
+    let sort = Math.max(0, ...planOf(day).map((p) => p.sort ?? 0));
+    undo.group('Brought over unfinished', () => {
+      for (const p of left) write('plan', { ...p, date: day, start: '', end: '', sort: (sort += 1) }, 'Brought over unfinished');
+    });
+    undo.seal();
+    render();
+    toast(`Brought over ${left.length}`, { undo: true });
+    return;
+  }
   if (act === 'cal-type') {
     const form = el.closest('form');
     const v = el.dataset.v === 'event' ? 'event' : 'task';
@@ -2168,6 +2692,11 @@ document.addEventListener('change', (e) => {
     if (!r.error) t.value = fmtTime(r.min);
   }
   if (t.dataset && t.dataset.calNote) { saveDayNote(t.dataset.calNote, t.value); paintDayNote(t.dataset.calNote); }
+  if (t.dataset && t.dataset.planDone) {
+    const p = store.rows('plan').find((x) => x.id === t.dataset.planDone);
+    if (p) { setPlanDone(p, t.checked); undo.seal(); render(); }
+    return;
+  }
   // Repeat: show the weekdays and "Until" only when they apply.
   if (t.form?.id === 'cal-form' && t.name === 'wd') t.form.dataset.wdTouched = '1';
   if (t.form?.id === 'cal-form' && t.name === 'freq') {
@@ -2189,6 +2718,7 @@ document.addEventListener('input', (e) => {
   }
   if (t.name === 'title' && t.form?.matches('form.quick')) t.form.classList.add('open');
   if (t.classList?.contains('cw-note')) growNote(t);
+  if (t.form?.id === 'plan-add') paintPlanHint(t);
   if (t.form && t.form.id === 'log') onLog(t.form, t.name);
 });
 
@@ -2236,6 +2766,17 @@ document.addEventListener('submit', (e) => {
   if (form.dataset.form === 'quick') return addTask(form);
   if (form.id === 'edit-form') return form.dataset.new ? addFromDialog(form) : saveEdit(form);
   if (form.id === 'cal-form') return saveCalEntry(form);
+  if (form.id === 'plan-form') return savePlanItem(form);
+  if (form.id === 'plan-add') {
+    const input = form.querySelector('input[name=text]');
+    const r = parsePlanInput(input.value);
+    if (!r.title) return;
+    addPlanItem(ui.planDay || today(), r);
+    undo.seal();
+    render();
+    $('#plan-add input[name=text]')?.focus(); // ready for the next line
+    return;
+  }
   if (form.id === 'connect-form') return saveConnection(form);
   if (form.id === 'profile-form') return saveProfile(form);
   if (form.id === 'import-form') return importPicks(form);
