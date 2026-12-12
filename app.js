@@ -8,6 +8,7 @@ import { syncOnce } from './sync.js';
 import { typed, longDate, weekdayOf } from './dates.js';
 import { parseRanges, rangesTotal, parseDuration, fmtHM } from './time.js';
 import { UndoHistory } from './undo.js';
+import { parseChecks, parseTicks, formatTicks, slotState } from './checks.js';
 import { parsePlanInput, layoutBlocks, nextFree, hourSpan, toMin, toHHMM, showClock, showRange, DAY_MIN } from './plan.js';
 import {
   BOARD_KEY, INK_KEY, BOARD_MAX, PALETTE, SIZES, DEFAULTS, PEN_WIDTHS,
@@ -182,6 +183,26 @@ const liveTasks = () => store.rows('tasks').filter((t) => !t.deletedAt);
 const livePicks = () => store.rows('picks');
 const dayMap = () => new Map(store.rows('days').map((d) => [d.date, d]));
 const liveCigs = () => store.rows('cigs').filter((c) => !c.deletedAt);
+// Daily checks at the top of Home (for example a supplement at noon and at night): listed in the
+// settings value home_checks, ticked per day in days.checks (see checks.js).
+const CHECKS_KEY = 'home_checks';
+function checksBar() {
+  const list = parseChecks(store.setting(CHECKS_KEY, ''));
+  if (!list.length) return '';
+  const ticks = parseTicks(dayMap().get(today())?.checks);
+  const now = planNow();
+  const states = list.map((c) => c.slots.map((sl) => slotState(sl, ticks, now)));
+  return `<div class="checks" role="group" aria-label="Today's checks" data-sig="${today()}|${states.flat().join(',')}">${list.map((c, i) => {
+    const st = states[i];
+    return `<div class="ck-item${st.every((x) => x === 'done') ? ' all-done' : ''}"><span class="ck-name">${esc(c.name)}</span>${c.slots.map((sl, j) => {
+      const at = ticks.get(sl.key);
+      const what = sl.label || c.name;
+      const title = st[j] === 'done' ? `${what}: done${at ? ` at ${at}` : ''}. Tap to undo.` : st[j] === 'due' ? `${what}: now` : `${what}: from ${showClock(toHHMM(sl.at))}`;
+      return `<button type="button" class="ck ${st[j]}${sl.label ? '' : ' solo'}" data-act="check-tick" data-k="${esc(sl.key)}" aria-pressed="${st[j] === 'done'}" title="${esc(title)}" aria-label="${esc(c.name)}${sl.label ? ` ${esc(sl.label)}` : ''}: ${st[j] === 'done' ? 'done' : st[j] === 'due' ? 'due now' : 'later'}"><span class="ck-box" aria-hidden="true"></span>${esc(sl.label)}</button>`;
+    }).join('')}</div>`;
+  }).join('')}</div>`;
+}
+
 // The cigarette counter on Home is off unless the sheet's settings tab says show_cigarettes = on.
 // Off hides it only; the cigs tab and its data stay as they are.
 const CIGS_KEY = 'show_cigarettes';
@@ -840,6 +861,7 @@ function viewHome() {
   <header class="hero">
     <p class="eyebrow">${parseDay(today()).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</p>
     <h1>Good ${part}<em>.</em></h1>
+    ${checksBar()}
   </header>
   <div class="home">
     <div class="side${cigsOnHome() ? ' with-cigs' : ''}">
@@ -1203,6 +1225,9 @@ function viewSettings() {
           `<button type="button" data-act="cigs-home" data-v="${v}" aria-pressed="${(cigsOnHome() ? 'on' : 'off') === v}">${l}</button>`).join('')}</div></div>
         <p class="muted small" style="margin:0">Saved in the sheet, so it's the same on all your devices. Off only hides the counter; past counts stay in the sheet.</p>
         <p class="muted small" style="margin:0">The sentence and picture on Home come from the sheet's settings tab (home_sentence, home_image). Ask Claude to change them.</p>
+        <label class="pref-checks"><span class="lbl wide">Daily checks</span>
+          <textarea data-setting="${CHECKS_KEY}" rows="2" placeholder="Myo-inositol: noon, night" spellcheck="false">${esc(store.setting(CHECKS_KEY, ''))}</textarea></label>
+        <p class="muted small" style="margin:0">One line per thing to tick at the top of Home, such as <b>Myo-inositol: noon, night</b> or <b>Vitamin D: Morning 8:30</b>. Noon means 12:00, night 21:00; when the time comes, its box lights up until you tick it.</p>
       </section>
       <form class="card" id="profile-form" style="display:grid;gap:14px">
         <h2>What Claude looks for</h2>
@@ -2194,6 +2219,14 @@ function mountPlan() {
   ui.planScroll = { key, top: sc.scrollTop };
 }
 setInterval(() => {
+  // A daily check whose time has come lights up even if nothing else redraws the page.
+  const bar = $('.checks');
+  if (bar && !paintStroke && !planDrag) {
+    const tmp = document.createElement('div');
+    tmp.innerHTML = checksBar();
+    const next = tmp.firstElementChild;
+    if (next && next.dataset.sig !== bar.dataset.sig) bar.replaceWith(next);
+  }
   const line = $('.tl-now');
   const tl = $('.tl');
   if (line && tl) line.style.top = `${((planNow() - +tl.dataset.from) / 60) * HOUR_PX}px`;
@@ -2588,6 +2621,23 @@ document.addEventListener('click', (e) => {
   if (act === 'new-in-tag') return openNewTask(el.dataset.tag || '');
   if (act === 'photo-open') return openPhoto();
   if (act === 'photo-close') return closePhoto();
+  if (act === 'check-tick') {
+    const k = el.dataset.k;
+    const c = parseChecks(store.setting(CHECKS_KEY, '')).find((x) => x.slots.some((sl) => sl.key === k));
+    if (!c) return;
+    const sl = c.slots.find((x) => x.key === k);
+    const day = today();
+    const row = dayMap().get(day);
+    const ticks = parseTicks(row?.checks);
+    const had = ticks.has(k);
+    if (had) ticks.delete(k); else ticks.set(k, toHHMM(minutesAt(new Date())));
+    const what = `${c.name}${sl.label ? ` (${sl.label.toLowerCase()})` : ''}`;
+    write('days', { ...(row || {}), date: day, checks: formatTicks(ticks) }, had ? `Unticked ${what}` : `Ticked ${what}`);
+    undo.seal();
+    render();
+    if (!had) toast(`${what} ✓`, { undo: true });
+    return;
+  }
   if (act === 'cigs-home') {
     const on = el.dataset.v === 'on';
     if (on === cigsOnHome()) return;
@@ -2692,6 +2742,15 @@ document.addEventListener('change', (e) => {
     if (!r.error) t.value = fmtTime(r.min);
   }
   if (t.dataset && t.dataset.calNote) { saveDayNote(t.dataset.calNote, t.value); paintDayNote(t.dataset.calNote); }
+  if (t.dataset && t.dataset.setting === CHECKS_KEY) {
+    const value = t.value.split('\n').map((l) => l.trim()).filter(Boolean).join('\n');
+    if (value !== store.setting(CHECKS_KEY, '')) {
+      write('settings', { key: CHECKS_KEY, value }, 'Changed the daily checks');
+      undo.seal();
+      toast(value ? 'Saved. The checks are at the top of Home.' : 'Daily checks removed from Home', { undo: true });
+    }
+    return;
+  }
   if (t.dataset && t.dataset.planDone) {
     const p = store.rows('plan').find((x) => x.id === t.dataset.planDone);
     if (p) { setPlanDone(p, t.checked); undo.seal(); render(); }

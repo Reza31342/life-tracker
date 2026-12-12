@@ -55,6 +55,8 @@ export const TABS = {
       ['note', 'note', 'text'],
       ['updated_at', 'updatedAt', 'text'],
       ['updated_by', 'updatedBy', 'text'],
+      // Daily checks ticked that day (see checks.js). Added 2026-12-12; `late` as in the calendar tab.
+      ['checks', 'checks', 'text', { late: true }],
     ],
   },
   cigs: {
