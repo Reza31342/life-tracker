@@ -29,3 +29,9 @@ test('ticks round-trip and states', () => {
   assert.equal(slotState(noon, new Map([['m.noon', '12:05']]), 800), 'done');
   assert.equal(slotState({ key: 's', at: null }, new Map(), 0), 'due', 'no time: due all day');
 });
+
+test('a past day: what was not ticked was missed', () => {
+  const noon = { key: 'm.noon', at: 720 };
+  assert.equal(slotState(noon, new Map(), 100, true), 'missed');
+  assert.equal(slotState(noon, new Map([['m.noon', '']]), 100, true), 'done');
+});

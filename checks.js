@@ -68,7 +68,9 @@ export function parseTicks(s) {
 export const formatTicks = (m) => [...m].map(([k, at]) => (at ? `${k}@${at}` : k)).join(', ');
 
 // done, due (its time has come and it isn't ticked) or later. `now` in minutes after midnight.
-export function slotState(slot, ticks, now) {
+// On a past day, what isn't ticked was missed.
+export function slotState(slot, ticks, now, past = false) {
   if (ticks.has(slot.key)) return 'done';
+  if (past) return 'missed';
   return slot.at == null || now >= slot.at ? 'due' : 'later';
 }

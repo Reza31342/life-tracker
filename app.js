@@ -189,16 +189,19 @@ const CHECKS_KEY = 'home_checks';
 function checksBar() {
   const list = parseChecks(store.setting(CHECKS_KEY, ''));
   if (!list.length) return '';
-  const ticks = parseTicks(dayMap().get(today())?.checks);
+  // The day of the Today card, like the cigarette counter.
+  const key = logDay();
+  const past = key < today();
+  const ticks = parseTicks(dayMap().get(key)?.checks);
   const now = planNow();
-  const states = list.map((c) => c.slots.map((sl) => slotState(sl, ticks, now)));
-  return `<div class="checks" role="group" aria-label="Today's checks" data-sig="${today()}|${states.flat().join(',')}">${list.map((c, i) => {
+  const states = list.map((c) => c.slots.map((sl) => slotState(sl, ticks, now, past)));
+  return `<div class="checks${past ? ' past' : ''}" role="group" aria-label="Checks for ${esc(past ? calLongDate(key) : 'today')}" data-sig="${key}|${today()}|${states.flat().join(',')}">${list.map((c, i) => {
     const st = states[i];
-    return `<div class="ck-item${st.every((x) => x === 'done') ? ' all-done' : ''}"><span class="ck-name">${esc(c.name)}</span>${c.slots.map((sl, j) => {
+    return `<div class="ck-item${st.every((x) => x === 'done') ? ' all-done' : ''}"><span class="ck-name">${esc(c.name)}</span>${past ? `<span class="ck-day">${esc(dayTitle(key))}</span>` : ''}${c.slots.map((sl, j) => {
       const at = ticks.get(sl.key);
       const what = sl.label || c.name;
-      const title = st[j] === 'done' ? `${what}: done${at ? ` at ${at}` : ''}. Tap to undo.` : st[j] === 'due' ? `${what}: now` : `${what}: from ${showClock(toHHMM(sl.at))}`;
-      return `<button type="button" class="ck ${st[j]}${sl.label ? '' : ' solo'}" data-act="check-tick" data-k="${esc(sl.key)}" aria-pressed="${st[j] === 'done'}" title="${esc(title)}" aria-label="${esc(c.name)}${sl.label ? ` ${esc(sl.label)}` : ''}: ${st[j] === 'done' ? 'done' : st[j] === 'due' ? 'due now' : 'later'}"><span class="ck-box" aria-hidden="true"></span>${esc(sl.label)}</button>`;
+      const title = st[j] === 'done' ? `${what}: done${at ? ` at ${at}` : ''}. Tap to undo.` : st[j] === 'due' ? `${what}: now` : st[j] === 'missed' ? `${what}: not ticked` : `${what}: from ${showClock(toHHMM(sl.at))}`;
+      return `<button type="button" class="ck ${st[j]}${sl.label ? '' : ' solo'}" data-act="check-tick" data-k="${esc(sl.key)}" aria-pressed="${st[j] === 'done'}" title="${esc(title)}" aria-label="${esc(c.name)}${sl.label ? ` ${esc(sl.label)}` : ''}: ${st[j] === 'done' ? 'done' : st[j] === 'due' ? 'due now' : st[j] === 'missed' ? 'not ticked' : 'later'}"><span class="ck-box" aria-hidden="true"></span>${esc(sl.label)}</button>`;
     }).join('')}</div>`;
   }).join('')}</div>`;
 }
@@ -2218,15 +2221,18 @@ function mountPlan() {
   sc.onscroll = () => { ui.planScroll = { key, top: sc.scrollTop }; };
   ui.planScroll = { key, top: sc.scrollTop };
 }
+// Redraws the checks strip when its day or a state changed (not on every call).
+function paintChecks(force = true) {
+  const bar = $('.checks');
+  if (!bar) return;
+  const tmp = document.createElement('div');
+  tmp.innerHTML = checksBar();
+  const next = tmp.firstElementChild;
+  if (next && (force || next.dataset.sig !== bar.dataset.sig)) bar.replaceWith(next);
+}
 setInterval(() => {
   // A daily check whose time has come lights up even if nothing else redraws the page.
-  const bar = $('.checks');
-  if (bar && !paintStroke && !planDrag) {
-    const tmp = document.createElement('div');
-    tmp.innerHTML = checksBar();
-    const next = tmp.firstElementChild;
-    if (next && next.dataset.sig !== bar.dataset.sig) bar.replaceWith(next);
-  }
+  if (!paintStroke && !planDrag) paintChecks(false);
   const line = $('.tl-now');
   const tl = $('.tl');
   if (line && tl) line.style.top = `${((planNow() - +tl.dataset.from) / 60) * HOUR_PX}px`;
@@ -2626,16 +2632,18 @@ document.addEventListener('click', (e) => {
     const c = parseChecks(store.setting(CHECKS_KEY, '')).find((x) => x.slots.some((sl) => sl.key === k));
     if (!c) return;
     const sl = c.slots.find((x) => x.key === k);
-    const day = today();
+    const day = logDay(); // the Today card's day
+    const past = day < today();
     const row = dayMap().get(day);
     const ticks = parseTicks(row?.checks);
     const had = ticks.has(k);
-    if (had) ticks.delete(k); else ticks.set(k, toHHMM(minutesAt(new Date())));
+    // Ticked on the day itself: with the time. Ticked for a past day: the time isn't known.
+    if (had) ticks.delete(k); else ticks.set(k, past ? '' : toHHMM(minutesAt(new Date())));
     const what = `${c.name}${sl.label ? ` (${sl.label.toLowerCase()})` : ''}`;
     write('days', { ...(row || {}), date: day, checks: formatTicks(ticks) }, had ? `Unticked ${what}` : `Ticked ${what}`);
     undo.seal();
     render();
-    if (!had) toast(`${what} ✓`, { undo: true });
+    if (!had) toast(`${what} ✓${past ? ` for ${dayTitle(day)}` : ''}`, { undo: true });
     return;
   }
   if (act === 'cigs-home') {
@@ -2667,6 +2675,7 @@ document.addEventListener('click', (e) => {
     const card = $('#log');
     if (card) card.outerHTML = logCard();
     paintCigs();
+    paintChecks();
     return;
   }
   if (act === 'dur-add') {

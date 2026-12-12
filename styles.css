@@ -803,6 +803,8 @@ body[data-route=calendar] main{max-width:none;padding:20px 22px 64px}
 .ck-box{display:grid;place-items:center;width:14px;height:14px;box-sizing:border-box;border:1.5px solid currentColor;border-radius:50%}
 .ck.later{border-style:dashed}
 .ck.due{background:var(--must);border-color:var(--must);color:#fff;font-weight:600;animation:ck-pulse 1.8s ease-out infinite}
+.ck.missed{border-color:color-mix(in srgb,var(--must) 50%,var(--line));color:var(--must)}
+.ck-day{font-size:12px;color:var(--muted);margin-right:2px}
 .ck.done{color:var(--ink)}
 .ck.done .ck-box{background:var(--sage);border-color:var(--sage)}
 .ck.done .ck-box::after{content:'';width:3.5px;height:7px;margin-top:-1.5px;border:solid #fff;border-width:0 1.6px 1.6px 0;transform:rotate(45deg)}
