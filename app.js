@@ -206,6 +206,33 @@ function checksBar() {
   }).join('')}</div>`;
 }
 
+// Pages that can be turned off in Settings (Home, Tasks and Settings always stay). Kept in the
+// sheet (settings pages_off, e.g. "plan, board") so each person's sheet decides for all devices.
+const PAGES_KEY = 'pages_off';
+const OPTIONAL_PAGES = [['plan', 'Plan'], ['calendar', 'Calendar'], ['board', 'Whiteboard'], ['picks', 'Picks'], ['trends', 'Trends']];
+const pagesOff = () => new Set(String(store.setting(PAGES_KEY, '')).split(',').map((x) => x.trim()).filter(Boolean));
+const pageOn = (route) => !pagesOff().has(route);
+// The phone's bottom bar: five pages, the first ones on this list that are on; the rest are on More.
+const BAR_PRIORITY = ['home', 'tasks', 'plan', 'calendar', 'trends', 'board', 'picks'];
+const barPages = () => BAR_PRIORITY.filter(pageOn).slice(0, 5);
+
+function paintNav(route) {
+  const bar = new Set(barPages());
+  document.querySelectorAll('.nav a[data-route]').forEach((a) => { a.hidden = !pageOn(a.dataset.route); });
+  document.querySelectorAll('.bottom a[data-route]').forEach((a) => { a.hidden = a.dataset.route !== 'settings' && !bar.has(a.dataset.route); });
+  document.querySelectorAll('[data-route]').forEach((a) => {
+    if (a.dataset.route === route) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  });
+}
+
+// The Time rows of the Today card can be turned off one by one (settings log_off, e.g. "gym").
+// Values already logged stay in the sheet; a hidden row just isn't shown or changed.
+const LOG_OFF_KEY = 'log_off';
+const TIME_ROWS = [['work', 'work', 'Work'], ['study', 'studyMin', 'Study'], ['chores', 'choresMin', 'Chores'], ['walk', 'walkingMin', 'Walk'], ['gym', 'gymMin', 'Gym']];
+const logOff = () => new Set(String(store.setting(LOG_OFF_KEY, '')).split(',').map((x) => x.trim()).filter(Boolean));
+const rowOn = (field) => { const r = TIME_ROWS.find((x) => x[1] === field); return !r || !logOff().has(r[0]); };
+
 // The cigarette counter on Home is off unless the sheet's settings tab says show_cigarettes = on.
 // Off hides it only; the cigs tab and its data stay as they are.
 const CIGS_KEY = 'show_cigarettes';
@@ -684,11 +711,11 @@ function logCard() {
       <input name="sleep" value="${esc(r.sleep)}" placeholder="23:30-7:15, 14-15" spellcheck="false" aria-label="Sleep, from-to">
       <div class="scale"><span>Quality</span><div class="dots">${radios('sleepQuality', r.sleepQuality)}</div></div>
     </section>
-    <section class="sec">
+    ${TIME_ROWS.some(([, f]) => rowOn(f)) ? `<section class="sec">
       <div class="sec-h"><h3>Time</h3><span class="muted small">h:mm</span></div>
-      <div class="trow work"><label for="f-work">Work</label><input id="f-work" name="work" value="${esc(r.work)}" placeholder="9-12:30, 13:30-18" spellcheck="false"><span class="tot" id="work-tot">${rangeTotalHtml(r.work, { daytime: true })}</span></div>
-      ${DURATIONS.map(dur).join('')}
-    </section>
+      ${rowOn('work') ? `<div class="trow work"><label for="f-work">Work</label><input id="f-work" name="work" value="${esc(r.work)}" placeholder="9-12:30, 13:30-18" spellcheck="false"><span class="tot" id="work-tot">${rangeTotalHtml(r.work, { daytime: true })}</span></div>` : ''}
+      ${DURATIONS.filter(([name]) => rowOn(name)).map(dur).join('')}
+    </section>` : ''}
     <section class="sec">
       <div class="sec-h"><h3>Feeling</h3></div>
       <div class="scale"><span>Energy</span><div class="dots">${radios('energy', r.energy)}</div></div>
@@ -712,9 +739,11 @@ function onLog(form, field = '') {
   const key = isDateKey(form.dataset.day) ? form.dataset.day : logDay();
   const prev = dayMap().get(key) || {};
   const sleep = String(f.get('sleep') || '').trim();
-  const work = String(f.get('work') || '').trim();
+  // A row that is turned off isn't in the form: keep what the day already has.
+  const work = form.elements.work ? String(f.get('work') || '').trim() : (prev.work || '');
   let unreadable = 0;
   const durations = Object.fromEntries(DURATIONS.map(([name]) => {
+    if (!form.elements[name]) return [name, prev[name] ?? null];
     const r = parseDuration(f.get(name));
     form.querySelector(`[name=${name}]`)?.classList.toggle('bad', !!r.error);
     if (r.error) unreadable += 1;
@@ -810,13 +839,13 @@ function cigInner() {
   if (later) chips.push(`<span>${later} added later</span>`);
   const times = chips.join('') || `<span>${isToday ? 'none yet' : 'none'}</span>`;
   const day = isToday ? '' : ` · <span class="cig-day">${esc(dayTitle(key))}</span>`;
-  return `<div class="card-head"><h2>Cigarettes${day}</h2><span class="big-n">${list.length}</span></div>
+  return `<div class="card-head cig-head"><h2>Cigarettes${day}</h2><span class="big-n">${list.length}</span>
+      <button class="tap" type="button" data-act="cig-add" aria-label="Log one cigarette${isToday ? '' : ` for ${esc(dayTitle(key))}`}">+1</button></div>
     <div class="cig-row">
-      <button class="tap" type="button" data-act="cig-add" aria-label="Log one cigarette${isToday ? '' : ` for ${esc(dayTitle(key))}`}">+1</button>
       <div class="times">${times}</div>
-      <button class="ghost" type="button" data-act="cig-undo"${list.length ? '' : ' disabled'}>undo</button>
+      <button class="ghost cig-undo" type="button" data-act="cig-undo"${list.length ? '' : ' disabled'}>undo</button>
     </div>
-    <p class="muted small" style="margin:12px 0 0">${first ? `first at ${clockAt(first.at)}${wake}` : 'first at —'} · week ${weekStats().cigsPerDay}/day</p>`;
+    <p class="muted small cig-stat">${first ? `first at ${clockAt(first.at)}${wake}` : 'first at —'} · week ${weekStats().cigsPerDay}/day</p>`;
 }
 
 const cigCard = () => `<section class="card cig${logDay() === today() ? '' : ' past'}" id="cigs">${cigInner()}</section>`;
@@ -871,10 +900,10 @@ function viewHome() {
       ${logCard()}
       ${cigsOnHome() ? cigCard() : ''}
       ${spotCard()}
-      <section class="card picks-card">
+      ${pageOn('picks') ? `<section class="card picks-card">
         <div class="card-head"><h2>Picks</h2><a class="link" href="#picks">open →</a></div>
         <ol class="mini-picks">${picks.map(miniPick).join('') || '<li class="muted">No current picks.</li>'}</ol>
-      </section>
+      </section>` : ''}
     </div>
     <section class="card focus">
       <div class="card-head"><h2>Tasks</h2>${sortControl()}<a class="link" href="#tasks">all →</a></div>
@@ -1133,7 +1162,7 @@ function viewTrends() {
     { n: 'Walking', u: ' min', v: rec.map((r) => r?.walkingMin ?? null), max: null, c: 'var(--sage)', dec: 0, lowerBetter: false },
     { n: 'Study', u: ' h', v: rec.map((r) => (typeof r?.studyMin === 'number' ? +(r.studyMin / 60).toFixed(1) : null)), max: null, c: 'var(--ink)', dec: 1, lowerBetter: false },
     { n: 'Sleep', u: ' h', v: sleepH, max: 10, c: 'var(--gold)', dec: 1, lowerBetter: false },
-  ];
+  ].filter((x) => !((x.n === 'Walking' && !rowOn('walkingMin')) || (x.n === 'Study' && !rowOn('studyMin'))));
   const cards = series.map((s) => {
     const a = avgNums(s.v.slice(7));
     const b = avgNums(s.v.slice(0, 7));
@@ -1152,7 +1181,7 @@ function viewTrends() {
   const pairs = rec.filter((r) => r && typeof r.energy === 'number' && typeof r.walkingMin === 'number');
   const act = pairs.filter((r) => r.walkingMin >= 20);
   const rest = pairs.filter((r) => r.walkingMin < 20);
-  const insight = act.length >= 3 && rest.length >= 3
+  const insight = rowOn('walkingMin') && act.length >= 3 && rest.length >= 3
     ? `On days with 20+ min walking, average energy is <b>${mean(act.map((r) => r.energy)).toFixed(1)}</b> vs <b>${mean(rest.map((r) => r.energy)).toFixed(1)}</b> on other days (${pairs.length} logged days). A pattern, not proof.`
     : `Once you have 3 active days (20+ min walking) and 3 quieter days in the last 14, this compares your energy on each. Logged so far: ${pairs.length}.`;
   return `
@@ -1201,7 +1230,10 @@ function viewSettings() {
   return `
   <div class="tasks-page">
     <header class="page-head"><h1>Settings</h1><span class="muted" id="sync-detail">${esc(syncLabel())}</span></header>
-    <nav class="more-pages card" aria-label="More pages"><a href="#picks">Picks</a><a href="#board">Whiteboard</a></nav>
+    ${(() => {
+      const more = OPTIONAL_PAGES.filter(([v]) => pageOn(v) && !barPages().includes(v));
+      return more.length ? `<nav class="more-pages card" aria-label="More pages">${more.map(([v, l]) => `<a href="#${v}">${l}</a>`).join('')}</nav>` : '';
+    })()}
     <div class="settings">
       <form class="card" id="connect-form" style="display:grid;gap:14px" autocomplete="off">
         <h2>Google Sheet</h2>
@@ -1222,8 +1254,16 @@ function viewSettings() {
           `<button type="button" class="sw sw-${v}" data-act="accent" data-v="${v}" aria-pressed="${prefs.accent === v}" title="${l}"><span></span>${l}</button>`).join('')}</div></div>
         <p class="muted small" style="margin:0">Saved on this device only.</p>
       </section>
+      <section class="card pages-prefs" style="display:grid;gap:14px">
+        <h2>Pages</h2>
+        <div class="pref-row"><span class="lbl wide">Shown</span><div class="toggles">${OPTIONAL_PAGES.map(([v, l]) =>
+          `<button type="button" class="tg" data-act="page-toggle" data-v="${v}" aria-pressed="${pageOn(v)}">${l}</button>`).join('')}</div></div>
+        <p class="muted small" style="margin:0">Home, Tasks and Settings always stay. A page you turn off leaves the menus; what it holds stays in the sheet. Saved in the sheet, so it's the same on all your devices.</p>
+      </section>
       <section class="card home-prefs" style="display:grid;gap:14px">
         <h2>Home</h2>
+        <div class="pref-row"><span class="lbl wide">Today card: time</span><div class="toggles">${TIME_ROWS.map(([v, , l]) =>
+          `<button type="button" class="tg" data-act="log-row" data-v="${v}" aria-pressed="${!logOff().has(v)}">${l}</button>`).join('')}</div></div>
         <div class="pref-row"><span class="lbl wide">Cigarette counter</span><div class="seg-tabs">${[['off', 'Off'], ['on', 'On']].map(([v, l]) =>
           `<button type="button" data-act="cigs-home" data-v="${v}" aria-pressed="${(cigsOnHome() ? 'on' : 'off') === v}">${l}</button>`).join('')}</div></div>
         <p class="muted small" style="margin:0">Saved in the sheet, so it's the same on all your devices. Off only hides the counter; past counts stay in the sheet.</p>
@@ -2390,7 +2430,7 @@ const VIEWS = { home: viewHome, tasks: viewTasks, plan: viewPlan, calendar: view
 
 function currentRoute() {
   const h = location.hash.slice(1);
-  return VIEWS[h] ? h : 'home';
+  return VIEWS[h] && pageOn(h) ? h : 'home';
 }
 
 // Background syncs must not wipe a half-typed form, so they wait until focus leaves the view,
@@ -2442,11 +2482,7 @@ let lastRoute = '';
 function render({ keepDrafts = true } = {}) {
   const r = currentRoute();
   document.body.dataset.route = r;
-  document.querySelectorAll('[data-route]').forEach((a) => {
-    const on = a.dataset.route === r;
-    if (on) a.setAttribute('aria-current', 'page');
-    else a.removeAttribute('aria-current');
-  });
+  paintNav(r);
   deferredRender = false;
   const drafts = keepDrafts && r === lastRoute ? saveDrafts() : [];
   lastRoute = r;
@@ -2645,6 +2681,19 @@ document.addEventListener('click', (e) => {
     render();
     if (!had) toast(`${what} ✓${past ? ` for ${dayTitle(day)}` : ''}`, { undo: true });
     return;
+  }
+  if (act === 'page-toggle' || act === 'log-row') {
+    const v = el.dataset.v;
+    const set = act === 'page-toggle' ? pagesOff() : logOff();
+    const off = !set.has(v);
+    if (off) set.add(v); else set.delete(v);
+    const list = act === 'page-toggle' ? OPTIONAL_PAGES : TIME_ROWS;
+    const name = list.find((x) => x[0] === v)?.[act === 'page-toggle' ? 1 : 2] || v;
+    write('settings', { key: act === 'page-toggle' ? PAGES_KEY : LOG_OFF_KEY, value: list.map((x) => x[0]).filter((x) => set.has(x)).join(', ') },
+      `${off ? 'Turned off' : 'Turned on'} ${name}`);
+    undo.seal();
+    render();
+    return toast(`${name}: ${off ? 'off' : 'on'}`, { undo: true });
   }
   if (act === 'cigs-home') {
     const on = el.dataset.v === 'on';
